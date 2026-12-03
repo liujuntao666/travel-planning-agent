@@ -1,4 +1,10 @@
-"""Redis 会话存储：令牌、用户身份与角色权限快照。"""
+"""Redis 会话存储：令牌、用户身份与角色权限快照。
+
+键设计：
+  auth:session:<token 摘要>        单个登录会话（JSON），TTL 与令牌一致；
+  auth:user_sessions:<user_id>     该用户所有会话摘要的集合，用于批量吊销。
+两级键都只存令牌摘要，不落明文令牌。
+"""
 import json
 import time
 
@@ -11,6 +17,7 @@ USER_SESSIONS_PREFIX = "auth:user_sessions:"
 
 
 def _session_key(token: str) -> str:
+    """会话主键用令牌摘要，避免把明文令牌写进 Redis 键名。"""
     return f"{SESSION_PREFIX}{token_digest(token)}"
 
 
@@ -26,6 +33,7 @@ def create_session(
     ip: str | None = None,
     ttl_s: int | None = None,
 ) -> None:
+    """写入会话并登记到用户会话集合；两者 TTL 对齐，便于按用户整体吊销。"""
     ttl = ttl_s or settings.auth_token_ttl_s
     payload = {
         "user_id": user_id,
@@ -40,10 +48,12 @@ def create_session(
     client = get_redis()
     client.set(_session_key(token), json.dumps(payload, ensure_ascii=False), ex=ttl)
     client.sadd(f"{USER_SESSIONS_PREFIX}{user_id}", token_digest(token))
+    # 集合 TTL 跟随最近一次登录，集合先过期时主键仍会按自身 TTL 自然淘汰
     client.expire(f"{USER_SESSIONS_PREFIX}{user_id}", ttl)
 
 
 def get_session(token: str) -> dict | None:
+    """读取会话，键不存在或内容损坏都返回 None（视为未登录）。"""
     raw = get_redis().get(_session_key(token))
     if not raw:
         return None
@@ -54,10 +64,12 @@ def get_session(token: str) -> dict | None:
 
 
 def touch_session(token: str, ttl_s: int | None = None) -> None:
+    """滑动续期：每次通过鉴权都把会话 TTL 重置为完整时长。"""
     get_redis().expire(_session_key(token), ttl_s or settings.auth_token_ttl_s)
 
 
 def revoke_session(token: str, user_id: int | None = None) -> None:
+    """注销单个会话；给出 user_id 时同步从集合移除，避免残留失效摘要。"""
     client = get_redis()
     digest = token_digest(token)
     client.delete(_session_key(token))
@@ -66,6 +78,7 @@ def revoke_session(token: str, user_id: int | None = None) -> None:
 
 
 def revoke_user_sessions(user_id: int) -> int:
+    """吊销该用户全部会话，返回实际删除的会话数；用于禁用账号/强制下线。"""
     client = get_redis()
     digests = client.smembers(f"{USER_SESSIONS_PREFIX}{user_id}")
     count = 0
@@ -90,4 +103,5 @@ def revoke_other_sessions(user_id: int, keep_token: str) -> int:
 
 
 def session_count(user_id: int) -> int:
+    """统计该用户当前在线会话数（集合中残留的过期摘要可能被计入，仅作参考）。"""
     return len(get_redis().smembers(f"{USER_SESSIONS_PREFIX}{user_id}"))

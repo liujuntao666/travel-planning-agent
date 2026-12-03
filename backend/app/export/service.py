@@ -1,3 +1,14 @@
+"""行程导出：把当前激活版本渲染成 PDF / 长图 / 公众号 HTML，并落一条导出记录。
+
+为什么产物是「文件」而非接口流式返回：导出文件体积大、需要断点续传与缓存，生产环境由
+Caddy/nginx 直接从共享卷读取 /static 下的文件，不占用 Python worker；这里只负责生成文件、
+登记元数据，file_url 指向静态路径，需与反向代理的静态目录约定保持一致。
+隐含约束：
+- 渲染前必须取 current_version 再 serialize，保证导出内容与用户当前看到的一致。
+- 生成用 try/except 包住，失败只把记录置为 3（失败）并写 fail_reason，不向上抛，
+  避免一次导出失败拖垮整个请求。
+- 中文字体依赖运行环境，长图渲染缺字体时直接报 EXPORT_FONT_MISSING。
+"""
 import html
 import math
 import uuid
@@ -15,20 +26,29 @@ from app.models import Trip, TripExport
 
 log = get_logger(__name__)
 
+# 格式到扩展名的映射，同时充当「支持格式」白名单
 FORMAT_EXT = {"PDF": "pdf", "LONG_IMAGE": "png", "WECHAT_ARTICLE": "html"}
+# 格式到中文展示名，供列表接口 format_label 使用
 FORMAT_LABEL = {"PDF": "PDF 行程单", "LONG_IMAGE": "长图", "WECHAT_ARTICLE": "微信长文"}
 
 
 def _esc(value) -> str:
+    """HTML 转义并吞掉 None；所有拼进 HTML 的动态值都必须过它，防止 XSS。"""
     return html.escape(str(value or ""))
 
 
 def _degrade_count(plan: dict) -> int:
+    """统计行程里「待确认/降级」信息总数，写入导出记录用于提示数据可信度。
+
+    三处来源各自独立计数：plan 级 degrade_notes、逐日条目与住宿的 degrade_flag、交通腿的 degrade_flag。
+    """
     count = len(plan.get("degrade_notes") or [])
+    # 逐日：景点/餐厅等条目 + 当天住宿各自独立计数
     for day in plan.get("days", []):
         count += sum(1 for i in day.get("items", []) if i.get("degrade_flag"))
         if (day.get("lodging") or {}).get("degrade_flag"):
             count += 1
+    # 交通：每段降级的交通腿各计一次
     for leg in plan.get("transports", []):
         if leg.get("degrade_flag"):
             count += 1
@@ -36,6 +56,7 @@ def _degrade_count(plan: dict) -> int:
 
 
 def render_wechat_html(plan: dict) -> str:
+    """渲染公众号内联样式 HTML；用 section + 内联 style，兼容公众号编辑器直接粘贴。"""
     trip = plan["trip"]
     budget = plan.get("budget") or {}
     parts = [
@@ -50,11 +71,13 @@ def render_wechat_html(plan: dict) -> str:
         f'（交通 {budget.get("transport", 0):.0f} / 住宿 {budget.get("lodging", 0):.0f} / '
         f'门票 {budget.get("tickets", 0):.0f} / 餐饮 {budget.get("meals", 0):.0f}）</p>',
     ]
+    # 有降级信息时在顶部显著提示，避免用户误信未确认的价格/班次
     if plan.get("degrade_notes"):
         parts.append(
             '<p style="font-size:13px;color:#b26a00;background:#fff8e6;border-radius:8px;padding:10px;">'
             "以下信息待确认：" + "；".join(_esc(n) for n in plan["degrade_notes"]) + "</p>"
         )
+    # 逐日渲染：天气 → 条目 → 住宿
     for day in plan.get("days", []):
         parts.append(f'<h2 style="font-size:17px;margin:22px 0 8px;border-left:4px solid #3b82f6;padding-left:8px;">'
                      f'Day {day["day_index"]} · {_esc(day.get("city"))} · {_esc(day.get("theme"))}</h2>')
@@ -84,6 +107,10 @@ def render_wechat_html(plan: dict) -> str:
 
 
 def render_pdf(plan: dict, path: Path) -> int:
+    """渲染 PDF 行程单，返回估算页数；用内置 STSong-Light 中文字体，免装字体文件。
+
+    页数按「总条目数 / 28」粗估，仅用于列表展示，不是精确排版页数。
+    """
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
@@ -92,6 +119,7 @@ def render_pdf(plan: dict, path: Path) -> int:
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+    # 使用 reportlab 内置的 CID 中文字体，避免依赖外部字体文件
     pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
     title_style = ParagraphStyle("title", fontName="STSong-Light", fontSize=20, leading=28, spaceAfter=6)
     h2 = ParagraphStyle("h2", fontName="STSong-Light", fontSize=13, leading=20, spaceBefore=12, spaceAfter=6)
@@ -115,6 +143,7 @@ def render_pdf(plan: dict, path: Path) -> int:
     if plan.get("degrade_notes"):
         story.append(Paragraph("待确认：" + "；".join(_esc(n) for n in plan["degrade_notes"]), small))
 
+    # 每天一张三列表格：时间/安排/说明，表头随分页重复
     for day in plan.get("days", []):
         story.append(Paragraph(
             f'Day {day["day_index"]} · {_esc(day.get("city"))} · {_esc(day.get("theme"))}', h2))
@@ -155,10 +184,15 @@ def render_pdf(plan: dict, path: Path) -> int:
                             topMargin=16 * mm, bottomMargin=16 * mm,
                             title=trip["title"], author="Travel Planning Agent")
     doc.build(story)
+    # 页数粗估：每页约 28 条，最少 1 页
     return max(1, math.ceil(sum(len(d.get("items", [])) for d in plan["days"]) / 28))
 
 
 def _font_path() -> str | None:
+    """按优先级探测系统中文字体，返回第一个存在的路径；都没有则返回 None 交由调用方报错。
+
+    跨平台候选：Windows 用微软雅黑/黑体，Linux 用 Noto CJK / 文泉驿，最后兜底 DejaVu。
+    """
     candidates = [
         r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\simhei.ttf",
@@ -173,11 +207,17 @@ def _font_path() -> str | None:
 
 
 def render_long_image(plan: dict, path: Path) -> int:
+    """渲染一张竖向长图，返回估算页数；先按字体宽度逐字换行，再按累计高度建画布。
+
+    关键约束：必须先把所有文字换行后的总高度量出来才能创建画布（Pillow 不支持动态扩展），
+    因此分两趟：先 wrap 计算行与行高，再统一绘制。
+    """
     from PIL import Image, ImageDraw, ImageFont
 
     font_path = _font_path()
     if not font_path:
         raise AppError("EXPORT_FONT_MISSING", "缺少中文字体，无法生成长图", 500)
+    # 画布宽度固定 1080px，贴近公众号/朋友圈长图的阅读习惯
     width, margin = 1080, 60
     try:
         title_font = ImageFont.truetype(font_path, 46)
@@ -209,6 +249,7 @@ def render_long_image(plan: dict, path: Path) -> int:
             lines.append((f'住宿：{lod.get("hotel_name")} · {lod.get("room_type")} · '
                           f'{lod.get("price_per_night", 0):.0f} 元/晚', small_font, "#374151"))
 
+    # 逐字累加测宽，超过可用宽度就换行；中文字体近似等宽，效果足够
     def wrap(text: str, font, max_width: int) -> list[str]:
         result, current = [], ""
         for ch in text:
@@ -221,10 +262,12 @@ def render_long_image(plan: dict, path: Path) -> int:
             result.append(current)
         return result or [""]
 
+    # 第一趟：把每条文字按宽度切成多行，并记录行高
     rendered: list[tuple[str, object, str, int]] = []
     for text, font, color in lines:
         for segment in wrap(text, font, width - margin * 2):
             rendered.append((segment, font, color, int(font.size * 1.75)))
+    # 第二趟：先按总高度创建画布，再统一绘制
     height = margin * 2 + sum(line[3] for line in rendered)
     image = Image.new("RGB", (width, max(height, 600)), "#ffffff")
     draw = ImageDraw.Draw(image)
@@ -233,15 +276,24 @@ def render_long_image(plan: dict, path: Path) -> int:
         draw.text((margin, y), text, font=font, fill=color)
         y += line_height
     image.save(str(path), "PNG", optimize=True)
+    # 页数粗估：每 1600px 视作一页
     return max(1, math.ceil(height / 1600))
 
 
 def generate_export(db: Session, trip: Trip, fmt: str) -> TripExport:
+    """生成导出文件并登记 TripExport 记录；无论成功失败都返回记录，不向上抛异常。
+
+    步骤：校验格式 → 取当前版本快照 → 生成唯一文件名 → 按格式渲染 → 回填 file_url/大小/页数。
+    status 约定：1=处理中、2=成功、3=失败；成功后把 trip.status 抬到至少 4（已导出）。
+    """
     if fmt not in FORMAT_EXT:
         raise AppError("EXPORT_FORMAT", "仅支持 PDF / LONG_IMAGE / WECHAT_ARTICLE", 422)
+    # 固定取当前激活版本，保证导出内容与用户所见一致
     version = current_version(db, trip)
     plan = serialize_trip(db, trip, version)
+    # 文件名 = EXP + 时间戳 + 4 位随机串，既按时间可排序又避免并发重名
     export_no = f"EXP{datetime.now():%Y%m%d%H%M%S}{uuid.uuid4().hex[:4].upper()}"
+    # 确保导出目录存在；file_url 走静态挂载，由反向代理直接读取
     settings.export_dir.mkdir(parents=True, exist_ok=True)
     path = settings.export_dir / f"{export_no}.{FORMAT_EXT[fmt]}"
     record = TripExport(
@@ -252,6 +304,7 @@ def generate_export(db: Session, trip: Trip, fmt: str) -> TripExport:
         degrade_notice_count=_degrade_count(plan),
         status=1,
     )
+    # 先落「处理中」记录并 flush 拿到 id，再渲染，失败也能留下痕迹
     db.add(record)
     db.flush()
     try:
@@ -267,13 +320,16 @@ def generate_export(db: Session, trip: Trip, fmt: str) -> TripExport:
                 encoding="utf-8",
             )
             pages = 1
+        # 指向静态挂载路径，生产由 Caddy 直读共享卷，不经后端
         record.file_url = f"{settings.static_mount}/{path.name}"
         record.file_size = path.stat().st_size
         record.page_count = pages
         record.status = 2
+        # 行程至少推进到「已导出」状态，但不回退更靠后的状态
         trip.status = max(trip.status or 2, 4)
     except Exception as exc:
         log.exception("export failed")
+        # 失败只记录原因，不向上抛，避免一次导出失败影响整个请求
         record.status = 3
         record.fail_reason = str(exc)[:250]
     db.flush()
@@ -281,6 +337,7 @@ def generate_export(db: Session, trip: Trip, fmt: str) -> TripExport:
 
 
 def list_exports(db: Session, trip: Trip) -> list[dict]:
+    """列出某行程的导出记录，按 id 倒序；format_label 用中文展示名，缺失时回退原始格式码。"""
     rows = db.scalars(
         select(TripExport).where(TripExport.trip_id == trip.id, TripExport.deleted == 0)
         .order_by(TripExport.id.desc())

@@ -1,3 +1,8 @@
+"""集中配置：全部开关可由环境变量覆盖，缺省值面向本地开发。
+
+环境变量文件按 (.env, ../deploy/.env) 顺序加载，后者覆盖前者；
+settings 是模块级单例，进程内只解析一次，运行期不热更新。
+"""
 from functools import lru_cache
 from pathlib import Path
 
@@ -37,25 +42,29 @@ class Settings(BaseSettings):
     max_people: int = 20
 
     # 鉴权（HMAC-SHA256 签名令牌 + Redis 会话）
+    # auth_token_ttl_s 是令牌与会话的存活期；authz_cache_ttl_s 只缓存权限快照，
+    # 后者必须明显短于前者，才能让授权变更在可接受延迟内生效
     auth_secret: str = "travel-planning-dev-secret-change-me"
     auth_token_ttl_s: int = 7200
     authz_cache_ttl_s: int = 300
     allow_open_id_login: bool = True
 
     # Redis：会话、验证码、限流、权限与字典缓存
+    # redis_required=False 时连接失败会降级为进程内 MemoryRedis，仅适合单机开发；
+    # 生产必须置 true，否则多实例间会话/限流不共享
     redis_url: str = "redis://127.0.0.1:6379/0"
     redis_required: bool = False
 
     # 登录安全
     captcha_ttl_s: int = 120
     captcha_debug: bool = False  # 仅联调/自动化测试：验证码响应附带明文答案
-    login_max_failures: int = 5
+    login_max_failures: int = 5  # 账号与 IP 两个维度各自独立计数，任一达到即锁定
     login_lock_s: int = 900
     login_rate_limit: int = 10
     login_rate_window_s: int = 60
     register_rate_limit: int = 5
     register_rate_window_s: int = 3600
-    password_iterations: int = 200_000
+    password_iterations: int = 200_000  # PBKDF2 迭代次数，已写入哈希串，改大不影响旧密码校验
     password_reset_ttl_s: int = 600
 
     # 初始化账号（首次启动自动创建，生产环境请立即修改密码）
@@ -65,10 +74,10 @@ class Settings(BaseSettings):
     seed_demo_username: str = "traveler"
     seed_demo_password: str = "Traveler@123456"
 
-    # 幂等控制
+    # 幂等控制：Idempotency-Key 记录保留时长，过期后可复用同一标识
     idempotency_ttl_s: int = 86400
 
-    # 列表分页
+    # 列表分页：page_size 上限用于防止单次拉取过大导致慢查询与内存膨胀
     default_page_size: int = 20
     max_page_size: int = 100
 
@@ -86,6 +95,7 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    """进程内缓存配置实例，避免每次导入都重复读环境变量与 .env 文件。"""
     return Settings()
 
 

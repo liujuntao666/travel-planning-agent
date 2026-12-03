@@ -1,3 +1,8 @@
+"""密码哈希与访问令牌：PBKDF2 存密码，HMAC 签名的无状态令牌。
+
+令牌本身不含敏感信息、也不可撤销，真正失效依赖 Redis 会话是否存在，
+两者必须同时校验才能做到「改密/踢下线立即生效」。
+"""
 import base64
 import hashlib
 import hmac
@@ -12,6 +17,7 @@ PASSWORD_PREFIX = "pbkdf2_sha256"
 
 
 def hash_password(password: str) -> str:
+    """生成 pbkdf2_sha256$迭代次数$盐$摘要 形式的密码串，盐每次随机。"""
     salt = secrets.token_hex(16)
     iterations = settings.password_iterations
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), iterations)
@@ -19,6 +25,7 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored: str | None) -> bool:
+    """按存储串里的迭代次数重算摘要并做恒定时间比较；任何解析异常都视为校验失败。"""
     if not stored:
         return False
     try:
@@ -34,19 +41,23 @@ def verify_password(password: str, stored: str | None) -> bool:
 
 
 def token_digest(token: str) -> str:
+    """令牌摘要：Redis 里只存摘要不存明文，即使 Redis 泄露也无法直接冒用令牌。"""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _b64encode(raw: bytes) -> str:
+    """URL 安全的 base64 编码，去掉尾部填充等号以便拼进令牌。"""
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
 def _b64decode(value: str) -> bytes:
+    """补回被去掉的 base64 填充后再解码。"""
     padding = "=" * (-len(value) % 4)
     return base64.urlsafe_b64decode(value + padding)
 
 
 def _sign(body: str) -> str:
+    """用服务端密钥对令牌主体做 HMAC-SHA256 签名，防篡改。"""
     digest = hmac.new(settings.auth_secret.encode("utf-8"), body.encode("ascii"), hashlib.sha256)
     return _b64encode(digest.digest())
 
@@ -65,6 +76,7 @@ def issue_token(user_id: int, role: str, ttl_s: int | None = None) -> tuple[str,
 
 
 def decode_token(token: str) -> dict:
+    """校验签名与过期时间后返回载荷；任一环节失败都抛 401。"""
     try:
         body, signature = token.split(".", 1)
     except ValueError as exc:

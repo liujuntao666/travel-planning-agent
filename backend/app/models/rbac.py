@@ -1,3 +1,8 @@
+"""RBAC 模型：角色、菜单、接口权限及三张多对多关联表。
+
+编码字段（role_code/menu_code/perm_code）是业务唯一键，授权判断都用它；
+关联表均带联合唯一约束，重复授权会在数据库层被拒绝。
+"""
 from sqlalchemy import BigInteger, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -5,6 +10,7 @@ from app.models.base import AuditMixin, Base, PKMixin
 
 
 class Role(Base, PKMixin, AuditMixin):
+    """角色；role_code 为业务唯一标识（如 ADMIN/USER），status=1 才参与授权。"""
     __tablename__ = "t_role"
 
     role_code: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
@@ -14,6 +20,7 @@ class Role(Base, PKMixin, AuditMixin):
 
 
 class Menu(Base, PKMixin, AuditMixin):
+    """菜单节点；parent_id 自关联成树，未加外键以便种子脚本按编码顺序插入。"""
     __tablename__ = "t_menu"
 
     menu_code: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
@@ -26,6 +33,7 @@ class Menu(Base, PKMixin, AuditMixin):
 
 
 class Permission(Base, PKMixin, AuditMixin):
+    """接口权限；perm_code 供代码里 require_permission 引用，api_path 仅供展示。"""
     __tablename__ = "t_permission"
 
     perm_code: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
@@ -38,6 +46,7 @@ class Permission(Base, PKMixin, AuditMixin):
 
 
 class RoleMenu(Base, PKMixin):
+    """角色-菜单关联；联合唯一约束保证同一对关系不会重复。"""
     __tablename__ = "t_role_menu"
     __table_args__ = (UniqueConstraint("role_id", "menu_id", name="AK_role_menu"),)
 
@@ -46,6 +55,7 @@ class RoleMenu(Base, PKMixin):
 
 
 class RolePermission(Base, PKMixin):
+    """角色-权限关联；联合唯一约束保证同一对关系不会重复。"""
     __tablename__ = "t_role_permission"
     __table_args__ = (UniqueConstraint("role_id", "permission_id", name="AK_role_permission"),)
 
@@ -56,6 +66,7 @@ class RolePermission(Base, PKMixin):
 
 
 class UserRole(Base, PKMixin):
+    """用户-角色关联；一个用户可挂多个角色，权限取并集。"""
     __tablename__ = "t_user_role"
     __table_args__ = (UniqueConstraint("user_id", "role_id", name="AK_user_role"),)
 

@@ -1,3 +1,6 @@
+# 行程风格配置：决定每天排几个景点、按什么节奏、偏好哪类点位，是引擎的可调参数层。
+# 输入是风格码（来自槽位 STYLE），输出 StyleConfig；优先读数据库配置表，缺失时回退内置默认。
+# 关键不变量：任何风格码都必须能拿到一份可用配置，未知码统一落到 COMMON，避免引擎因空配置崩溃。
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
@@ -5,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.models import TripStyle
 
+# 元组字段顺序：名称、每日最少点位、每日最多点位、节奏、品类权重串、单日移动上限(km)、是否需午休
+# 权重串形如「景观:3,街区:2」，键是 POI.category 的子串，值越大排序越靠前
 DEFAULT_STYLES = {
     "COMMON": ("均衡", 1, 2, "适中", "景观:2,街区:2,博物馆:1", 120, 0),
     "RELAX": ("休闲", 1, 2, "宽松", "景观:3,街区:2,咖啡馆:1", 100, 0),
@@ -19,6 +24,7 @@ DEFAULT_STYLES = {
 
 @dataclass
 class StyleConfig:
+    """一种行程风格的全部可调参数；min_poi/max_poi 是引擎每日点位数的上下界。"""
     code: str
     name: str
     min_poi: int
@@ -30,6 +36,10 @@ class StyleConfig:
     description: str = ""
 
     def weight_for(self, category: str | None) -> int:
+        """按品类取权重：权重键是 category 的子串，命中第一个即返回，未命中按 1（中性）处理。
+
+        子串匹配让「自然线路/山野」这类粗粒度配置也能覆盖具体类目，代价是键顺序影响结果。
+        """
         if not category:
             return 1
         for key, value in self.weights.items():
@@ -39,6 +49,7 @@ class StyleConfig:
 
 
 def _parse_weights(raw: str | None) -> dict[str, int]:
+    """解析「键:值,键:值」形式的权重串；非法片段静默跳过，保证脏配置不阻断排期。"""
     if not raw:
         return {}
     result = {}
@@ -53,6 +64,10 @@ def _parse_weights(raw: str | None) -> dict[str, int]:
 
 
 def get_style(db: Session, code: str) -> StyleConfig:
+    """按风格码取配置：数据库优先，缺失或字段为空时用内置默认补齐；未知码回落 COMMON。
+
+    数据库行的可空字段用 or 兜底，避免运营漏填导致引擎拿到 None 后参与数值比较报错。
+    """
     row = db.scalar(select(TripStyle).where(TripStyle.style_code == code, TripStyle.deleted == 0))
     if row:
         return StyleConfig(

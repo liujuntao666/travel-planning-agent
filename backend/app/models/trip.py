@@ -1,3 +1,9 @@
+"""行程域模型：行程、版本、按天/条目/住宿/交通的明细与导出记录。
+
+版本链是核心不变量：每次调整生成新的 TripVersion 并指向 base_version_id，
+Trip 上的 current_version_no 指向当前生效版本，历史版本保留以便回滚。
+天/条目/住宿挂在版本下，交通挂在版本下，导出记录同时引用行程与版本。
+"""
 from datetime import date, datetime, time
 
 from sqlalchemy import (
@@ -17,6 +23,7 @@ from app.models.base import AuditMixin, Base, PKMixin
 
 
 class Trip(Base, PKMixin, AuditMixin):
+    """行程主表；trip_no 对外唯一，current_version_no 指向最新有效版本。"""
     __tablename__ = "t_trip"
 
     trip_no: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
@@ -26,12 +33,13 @@ class Trip(Base, PKMixin, AuditMixin):
     )
     title: Mapped[str | None] = mapped_column(String(128))
     origin_city: Mapped[str | None] = mapped_column(String(64))
-    dest_cities: Mapped[str | None] = mapped_column(String(255))
+    dest_cities: Mapped[str | None] = mapped_column(String(255))  # 多城市以分隔符拼接存储
     day_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     night_count: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")
     people_count: Mapped[int | None] = mapped_column(Integer, default=2, server_default="2")
     budget_total: Mapped[float | None] = mapped_column(Numeric(12, 2))
     budget_level: Mapped[str | None] = mapped_column(String(16))
+    # style_code 外键到风格字典，默认 COMMON，决定每日点位数与节奏
     style_code: Mapped[str] = mapped_column(
         String(32), ForeignKey("t_trip_style.style_code"), nullable=False,
         default="COMMON", server_default="COMMON",
@@ -40,26 +48,29 @@ class Trip(Base, PKMixin, AuditMixin):
     taboos: Mapped[str | None] = mapped_column(String(255))
     current_version_no: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")
     status: Mapped[int | None] = mapped_column(Integer, default=1, server_default="1")
-    degrade_flag: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")
+    degrade_flag: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")  # 1 表示有外部数据降级
 
 
 class TripVersion(Base, PKMixin, AuditMixin):
+    """行程版本快照；version_no 在同一行程内由业务保证递增，content_json 存整棵行程树。"""
     __tablename__ = "t_trip_version"
 
     trip_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("t_trip.id"), nullable=False)
     version_no: Mapped[int] = mapped_column(Integer, nullable=False)
     change_type: Mapped[str] = mapped_column(String(32), nullable=False, default="INIT", server_default="INIT")
     change_summary: Mapped[str | None] = mapped_column(String(512))
+    # 指向上一个版本，形成可追溯的版本链，便于差异对比与回滚
     base_version_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("t_trip_version.id")
     )
     content_json: Mapped[dict | None] = mapped_column(JSON)
     total_cost: Mapped[float | None] = mapped_column(Numeric(12, 2))
     current_flag: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")
-    valid_flag: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")
+    valid_flag: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")  # 0 表示已作废
 
 
 class TripDay(Base, PKMixin, AuditMixin):
+    """行程中的一天；day_index 从 1 开始，按版本内序号排序。"""
     __tablename__ = "t_trip_day"
 
     trip_version_id: Mapped[int] = mapped_column(
@@ -74,6 +85,7 @@ class TripDay(Base, PKMixin, AuditMixin):
 
 
 class TripItem(Base, PKMixin, AuditMixin):
+    """单日活动条目；period（上午/下午/晚上）加 seq 决定当天顺序。"""
     __tablename__ = "t_trip_item"
 
     trip_day_id: Mapped[int] = mapped_column(
@@ -81,7 +93,7 @@ class TripItem(Base, PKMixin, AuditMixin):
     )
     period: Mapped[str] = mapped_column(String(16), nullable=False)
     item_type: Mapped[str] = mapped_column(String(16), nullable=False, default="POI", server_default="POI")
-    ref_id: Mapped[int | None] = mapped_column(BigInteger)
+    ref_id: Mapped[int | None] = mapped_column(BigInteger)  # 指向 POI/餐厅等资源，跨库不加外键
     ref_name: Mapped[str | None] = mapped_column(String(128))
     start_time: Mapped[time | None] = mapped_column(Time)
     end_time: Mapped[time | None] = mapped_column(Time)
@@ -97,6 +109,7 @@ class TripItem(Base, PKMixin, AuditMixin):
 
 
 class TripLodging(Base, PKMixin, AuditMixin):
+    """住宿安排；挂在某一天上，check_in/check_out 与 nights 需保持一致。"""
     __tablename__ = "t_trip_lodging"
 
     trip_day_id: Mapped[int] = mapped_column(
@@ -116,6 +129,7 @@ class TripLodging(Base, PKMixin, AuditMixin):
 
 
 class TripTransport(Base, PKMixin, AuditMixin):
+    """城际交通段；leg_index 表示第几段，往返或多城时按段排序。"""
     __tablename__ = "t_trip_transport"
 
     trip_version_id: Mapped[int] = mapped_column(
@@ -141,10 +155,12 @@ class TripTransport(Base, PKMixin, AuditMixin):
 
 
 class TripExport(Base, PKMixin, AuditMixin):
+    """导出行程记录；export_no 唯一，file_url 指向静态目录下的产物。"""
     __tablename__ = "t_trip_export"
 
     export_no: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
     trip_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("t_trip.id"), nullable=False)
+    # 必须记录版本，导出的是某一版快照而非「当前最新」，避免历史文件含义漂移
     trip_version_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("t_trip_version.id"), nullable=False
     )

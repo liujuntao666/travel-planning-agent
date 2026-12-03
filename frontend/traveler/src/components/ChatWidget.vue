@@ -1,4 +1,7 @@
 <script setup lang="ts">
+// 旅行顾问聊天浮窗：负责会话初始化、乐观发送、未读计数与断线提示。
+// 连接、心跳、重发与补拉全部由 ChatClient 承担，本组件只维护渲染所需的本地状态。
+// 生命周期约束：挂载时先拉会话再建连，卸载时必须 close，避免离开页面后仍占用长连接。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { request } from '../api/http'
 import {
@@ -27,6 +30,7 @@ const inputEl = ref<HTMLTextAreaElement | null>(null)
 let client: ChatClient | null = null
 let errorTimer = 0
 
+// 空状态下的引导问题，点击即直接发送，降低首次使用门槛。
 const quickQuestions = [
   '预算怎么分配更合理？',
   '帮我推荐离景区近的酒店',
@@ -42,10 +46,13 @@ const statusLabel = computed(() => {
 
 const connected = computed(() => status.value === 'online')
 
+// 优先用 client_id 作为身份：本地消息在 ACK 前只有它，ACK 后服务端 id 才回填，
+// 用 client_id 做 key 可以让同一条消息在两次渲染之间保持同一个 DOM 节点。
 function keyOf(message: ChatMessage): string {
   return message.client_id ? `c:${message.client_id}` : `i:${message.id}`
 }
 
+// seq 为 0 的是尚未被服务端确认的本地消息，排在最后；同 seq 时用时间兜底保持稳定顺序。
 function sortMessages(list: ChatMessage[]): ChatMessage[] {
   return [...list].sort((a, b) => {
     const sa = a.seq || Number.MAX_SAFE_INTEGER
@@ -55,6 +62,8 @@ function sortMessages(list: ChatMessage[]): ChatMessage[] {
   })
 }
 
+// 幂等合并：以 key 去重，服务端版本覆盖本地乐观版本；
+// 断线补拉与实时推送两条路径都会调用它，重复数据不会产生重复气泡。
 function merge(incoming: ChatMessage[]) {
   const map = new Map<string, ChatMessage>()
   for (const message of messages.value) map.set(keyOf(message), message)
@@ -74,12 +83,14 @@ function merge(incoming: ChatMessage[]) {
   void scrollToBottom()
 }
 
+// 必须等 nextTick：DOM 更新后再读 scrollHeight，否则新气泡的高度还没计入。
 async function scrollToBottom() {
   await nextTick()
   const el = scroller.value
   if (el) el.scrollTop = el.scrollHeight
 }
 
+// 4 秒后自动消失；只有内容仍是同一条错误时才清除，避免旧计时器把新错误提前抹掉。
 function showError(message: string) {
   errorMsg.value = message
   window.clearTimeout(errorTimer)
@@ -88,6 +99,8 @@ function showError(message: string) {
   }, 4000)
 }
 
+// 已读游标只统计顾问消息的最大 seq；WS 负责实时广播给顾问端，
+// HTTP 接口作为连接不可用时的兜底，两边语义一致，重复调用无副作用。
 function markRead() {
   if (!client || !threadId.value) return
   const maxSeq = messages.value
@@ -102,6 +115,7 @@ function markRead() {
   }).catch(() => undefined)
 }
 
+// 面板关闭时只累加未读，不打断用户当前操作；面板打开时立即推进已读游标。
 function handleIncoming(message: ChatMessage) {
   merge([message])
   if (message.sender_role !== 'ADVISOR') return
@@ -109,6 +123,8 @@ function handleIncoming(message: ChatMessage) {
   else unread.value += 1
 }
 
+// 乐观更新：先用负数 id 与 client_id 占位插入，收到 ACK 后由 onAck 回填真实 id/seq，
+// 超过重试上限则由 onFailed 标记为失败，避免界面一直停在"发送中"。
 function submit(text?: string) {
   const content = (text ?? input.value).trim()
   if (!content || !client) return
@@ -131,6 +147,8 @@ function submit(text?: string) {
   void nextTick(() => inputEl.value?.focus())
 }
 
+// Enter 发送、Shift+Enter 换行；isComposing 用于跳过中文输入法的候选词确认，
+// 否则用户按回车选词时会把半成品内容直接发出去。
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
@@ -138,11 +156,14 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+// 手动重连复用同一实例，pending 队列仍然保留，连上后会自动重发未确认消息。
 function reconnect() {
   errorMsg.value = ''
   client?.connect()
 }
 
+// 先通过 HTTP 拿到（或创建）会话，再建立 WebSocket：threadId 是握手参数，顺序不能反。
+// finally 里置 ready，保证初始化失败时 UI 也不会一直停在"连接中"。
 async function init() {
   try {
     const info = await request<ChatThreadInfo>('/chat/thread')
@@ -154,6 +175,7 @@ async function init() {
       onAck: (clientId, seq, id) => {
         const target = messages.value.find((message) => message.client_id === clientId)
         if (!target) return
+        // 原地回填字段而不是替换对象，避免 Vue 重建节点导致气泡闪动。
         target.seq = seq
         target.id = id
         target.status = 'sent'
@@ -165,6 +187,7 @@ async function init() {
       },
       onSync: (list) => merge(list),
       onRead: (seq) => {
+        // 顾问端的已读游标：己方（USER）且 seq 不超过游标的消息即为已读。
         for (const message of messages.value) {
           if (message.sender_role === 'USER' && message.seq > 0 && message.seq <= seq) {
             message.read_flag = 1
@@ -184,6 +207,7 @@ async function init() {
   }
 }
 
+// 打开时清未读、补一次已读、滚到底并聚焦输入框，让用户可以直接输入。
 function toggle() {
   open.value = !open.value
   if (open.value) {
@@ -198,10 +222,12 @@ function close() {
   open.value = false
 }
 
+// Esc 只收起面板，不销毁连接，下次打开仍是同一个会话。
 function onWindowKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && open.value) close()
 }
 
+// watch 作为兜底：除 toggle 外，任何把 open 置为 true 的路径都应触发同样的打开行为。
 watch(open, (value) => {
   if (value) {
     unread.value = 0
@@ -210,11 +236,13 @@ watch(open, (value) => {
   }
 })
 
+// 挂载即初始化，同时注册全局 Esc 监听（面板不一定持有焦点）。
 onMounted(() => {
   void init()
   window.addEventListener('keydown', onWindowKeydown)
 })
 
+// 卸载时必须清理错误计时器、全局监听与长连接，否则组件销毁后仍可能触发状态更新。
 onBeforeUnmount(() => {
   window.clearTimeout(errorTimer)
   window.removeEventListener('keydown', onWindowKeydown)
@@ -237,6 +265,7 @@ onBeforeUnmount(() => {
           <button type="button" class="icon-btn" aria-label="收起聊天" @click="close">×</button>
         </header>
 
+        <!-- 消息 key 取 keyOf：本地 client_id 在 ACK 回填 id 后仍不变，避免气泡节点被重建 -->
         <div ref="scroller" class="chat-box-body">
           <div class="notice">会话已加密传输，消息按序号可靠投递；断线后会自动补齐。</div>
           <div v-if="!messages.length" class="chat-empty">
@@ -295,6 +324,7 @@ onBeforeUnmount(() => {
       </section>
     </transition>
 
+    <!-- 窄屏由 CSS 隐藏文案、只留圆形图标；未读数超过 99 统一显示为 99+ -->
     <button
       type="button"
       class="launcher"

@@ -1,4 +1,10 @@
-"""后台 RBAC 管理：角色、菜单、接口权限、角色授权与用户角色分配。"""
+"""后台 RBAC 管理：角色、菜单、接口权限、角色授权与用户角色分配。
+
+每个接口都用 require_permission 做接口级鉴权（rbac:* 权限码），底层依赖
+get_current_user 的会话校验和 load_user_authz 的权限快照缓存。
+写操作提交后按影响面失效缓存：只影响某角色用 invalidate_role_authz，
+菜单/权限定义变更用 invalidate_all_authz，用户角色变更用 invalidate_user_authz。
+"""
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -32,6 +38,7 @@ from app.schemas.admin import (
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
+# 内置角色不允许删除，避免把系统唯一的管理员入口或默认用户角色删没
 PROTECTED_ROLE_CODES = {"ADMIN", "USER"}
 
 
@@ -122,6 +129,7 @@ def _get_permission(db: Session, permission_id: int) -> Permission:
 
 @router.get("/overview", dependencies=[Depends(require_permission("rbac:role:list"))])
 def overview(db: Session = Depends(get_db)) -> dict:
+    """RBAC 总览：角色/菜单/权限/用户数量与当前 Redis 后端，用于后台首页卡片。"""
     return {
         "roles": db.scalar(select(func.count()).select_from(Role).where(Role.deleted == 0)) or 0,
         "menus": db.scalar(select(func.count()).select_from(Menu).where(Menu.deleted == 0)) or 0,
@@ -141,6 +149,7 @@ def list_roles(
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
 ) -> dict:
+    """角色列表：支持编码/名称模糊搜索与状态过滤，排序字段必须在白名单内。"""
     stmt = select(Role).where(Role.deleted == 0)
     if keyword:
         stmt = stmt.where(or_(Role.role_code.contains(keyword), Role.role_name.contains(keyword)))
@@ -158,6 +167,7 @@ def list_roles(
 
 @router.post("/roles", dependencies=[Depends(require_permission("rbac:role:create"))])
 def create_role(payload: RoleCreateIn, db: Session = Depends(get_db)) -> dict:
+    """新建角色：role_code 全局唯一；这里不加 deleted 过滤，软删过的编码也不允许复用。"""
     exists = db.scalar(select(Role).where(Role.role_code == payload.role_code))
     if exists:
         raise ConflictError("角色编码已存在")
@@ -174,21 +184,26 @@ def create_role(payload: RoleCreateIn, db: Session = Depends(get_db)) -> dict:
 
 @router.patch("/roles/{role_id}", dependencies=[Depends(require_permission("rbac:role:update"))])
 def update_role(role_id: int, payload: RoleUpdateIn, db: Session = Depends(get_db)) -> dict:
+    """修改角色名称/描述/状态；ADMIN 角色禁止禁用，成功后失效该角色下所有用户的权限缓存。"""
     role = _get_role(db, role_id)
     if role.role_code == "ADMIN" and payload.status == 0:
         raise ValidationError("超级管理员角色不能被禁用")
+    # exclude_unset 保证未传字段不被覆盖成 None
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(role, field, value)
     db.commit()
+    # 权限快照是逐用户缓存的，角色改名/停用后必须按角色反查用户并逐个失效
     invalidate_role_authz(db, role.id)
     return _role_dict(role)
 
 
 @router.delete("/roles/{role_id}", dependencies=[Depends(require_permission("rbac:role:delete"))])
 def delete_role(role_id: int, db: Session = Depends(get_db)) -> dict:
+    """软删角色并清理关联授权；内置角色受保护，提交前先失效受影响用户的权限缓存。"""
     role = _get_role(db, role_id)
     if role.role_code in PROTECTED_ROLE_CODES:
         raise ValidationError(f"内置角色 {role.role_code} 不允许删除")
+    # 必须先失效：invalidate_role_authz 要靠 UserRole 反查用户，删完关联就找不到人了
     invalidate_role_authz(db, role.id)
     db.query(RoleMenu).filter(RoleMenu.role_id == role.id).delete(synchronize_session=False)
     db.query(RolePermission).filter(RolePermission.role_id == role.id).delete(
@@ -207,6 +222,7 @@ def delete_role(role_id: int, db: Session = Depends(get_db)) -> dict:
 @router.get("/roles/{role_id}/grants",
             dependencies=[Depends(require_permission("rbac:role:list"))])
 def role_grants(role_id: int, db: Session = Depends(get_db)) -> dict:
+    """查询角色已授权的菜单与接口权限 id，供前端回显勾选状态。"""
     _get_role(db, role_id)
     menu_ids = list(db.scalars(select(RoleMenu.menu_id).where(RoleMenu.role_id == role_id)))
     permission_ids = list(
@@ -218,6 +234,7 @@ def role_grants(role_id: int, db: Session = Depends(get_db)) -> dict:
 @router.put("/roles/{role_id}/menus",
             dependencies=[Depends(require_permission("rbac:role:grant"))])
 def grant_menus(role_id: int, payload: MenuIdsIn, db: Session = Depends(get_db)) -> dict:
+    """全量覆盖角色的菜单授权：先校验 id 有效性，再整体删除重插，最后失效该角色用户缓存。"""
     role = _get_role(db, role_id)
     if payload.menu_ids:
         valid_ids = set(
@@ -228,10 +245,12 @@ def grant_menus(role_id: int, payload: MenuIdsIn, db: Session = Depends(get_db))
         missing = set(payload.menu_ids) - valid_ids
         if missing:
             raise ValidationError(f"菜单不存在：{sorted(missing)}")
+    # 覆盖式授权：先清空旧关联再按去重后的 id 重建，避免增量对比带来的状态漂移
     db.query(RoleMenu).filter(RoleMenu.role_id == role_id).delete(synchronize_session=False)
     for menu_id in sorted(set(payload.menu_ids)):
         db.add(RoleMenu(role_id=role_id, menu_id=menu_id))
     db.commit()
+    # 菜单树包含在每个用户的权限快照里，授权变了必须失效该角色下所有用户
     invalidate_role_authz(db, role.id)
     return {"role_id": role_id, "menu_ids": sorted(set(payload.menu_ids))}
 
@@ -241,6 +260,7 @@ def grant_menus(role_id: int, payload: MenuIdsIn, db: Session = Depends(get_db))
 def grant_permissions(
     role_id: int, payload: PermissionIdsIn, db: Session = Depends(get_db)
 ) -> dict:
+    """全量覆盖角色的接口权限授权；校验 id 后整体重建，并失效该角色用户的权限缓存。"""
     role = _get_role(db, role_id)
     if payload.permission_ids:
         valid_ids = set(
@@ -253,12 +273,14 @@ def grant_permissions(
         missing = set(payload.permission_ids) - valid_ids
         if missing:
             raise ValidationError(f"接口权限不存在：{sorted(missing)}")
+    # 与菜单授权一致：覆盖式重建，permission_ids 去重后排序保证结果稳定
     db.query(RolePermission).filter(RolePermission.role_id == role_id).delete(
         synchronize_session=False
     )
     for permission_id in sorted(set(payload.permission_ids)):
         db.add(RolePermission(role_id=role_id, permission_id=permission_id))
     db.commit()
+    # 权限码集合变了，该角色所有用户的快照都要重建
     invalidate_role_authz(db, role.id)
     return {"role_id": role_id, "permission_ids": sorted(set(payload.permission_ids))}
 
@@ -272,6 +294,7 @@ def list_menus(
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
 ) -> dict:
+    """菜单列表：支持编码/名称搜索、父级与状态过滤，默认按 sort_no 升序。"""
     stmt = select(Menu).where(Menu.deleted == 0)
     if keyword:
         stmt = stmt.where(or_(Menu.menu_code.contains(keyword), Menu.menu_name.contains(keyword)))
@@ -291,6 +314,7 @@ def list_menus(
 
 @router.post("/menus", dependencies=[Depends(require_permission("rbac:menu:create"))])
 def create_menu(payload: MenuCreateIn, db: Session = Depends(get_db)) -> dict:
+    """新建菜单：menu_code 唯一、父级必须存在；菜单定义变化影响所有人，提交后全量失效权限缓存。"""
     exists = db.scalar(select(Menu).where(Menu.menu_code == payload.menu_code))
     if exists:
         raise ConflictError("菜单编码已存在")
@@ -299,15 +323,18 @@ def create_menu(payload: MenuCreateIn, db: Session = Depends(get_db)) -> dict:
     menu = Menu(**payload.model_dump())
     db.add(menu)
     db.commit()
+    # 菜单树被缓存在每个用户的权限快照里，新增节点无法预知影响哪些人，只能整体失效
     invalidate_all_authz()
     return _menu_dict(menu)
 
 
 @router.patch("/menus/{menu_id}", dependencies=[Depends(require_permission("rbac:menu:update"))])
 def update_menu(menu_id: int, payload: MenuUpdateIn, db: Session = Depends(get_db)) -> dict:
+    """修改菜单：只校验「不能以自身为父级」，不检测多层级循环；提交后全量失效权限缓存。"""
     menu = _get_menu(db, menu_id)
     data = payload.model_dump(exclude_unset=True)
     if data.get("parent_id") is not None:
+        # 这里只挡住直接自环，A->B->A 这类间接环不会被发现，属于已知边界
         if data["parent_id"] == menu_id:
             raise ValidationError("菜单不能以自身作为父级")
         _get_menu(db, data["parent_id"])
@@ -321,6 +348,7 @@ def update_menu(menu_id: int, payload: MenuUpdateIn, db: Session = Depends(get_d
 @router.delete("/menus/{menu_id}",
                dependencies=[Depends(require_permission("rbac:menu:delete"))])
 def delete_menu(menu_id: int, db: Session = Depends(get_db)) -> dict:
+    """软删菜单：存在子菜单时拒绝删除，同时清理角色关联并全量失效权限缓存。"""
     menu = _get_menu(db, menu_id)
     child = db.scalar(select(Menu).where(Menu.parent_id == menu_id, Menu.deleted == 0))
     if child:
@@ -328,7 +356,7 @@ def delete_menu(menu_id: int, db: Session = Depends(get_db)) -> dict:
     db.query(RoleMenu).filter(RoleMenu.menu_id == menu_id).delete(synchronize_session=False)
     menu.deleted = 1
     db.commit()
-    invalidate_all_authz()
+    invalidate_all_authz()  # 删除节点会改变所有含该节点的用户菜单树
     return {"id": menu_id, "deleted": True}
 
 
@@ -342,6 +370,7 @@ def list_permissions(
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
 ) -> dict:
+    """接口权限列表：支持权限码/名称/路径搜索，以及资源与状态过滤。"""
     stmt = select(Permission).where(Permission.deleted == 0)
     if keyword:
         stmt = stmt.where(or_(
@@ -366,12 +395,14 @@ def list_permissions(
 @router.post("/permissions",
              dependencies=[Depends(require_permission("rbac:permission:create"))])
 def create_permission(payload: PermissionCreateIn, db: Session = Depends(get_db)) -> dict:
+    """新建接口权限：perm_code 唯一；权限定义是全局的，提交后整体失效权限缓存。"""
     exists = db.scalar(select(Permission).where(Permission.perm_code == payload.perm_code))
     if exists:
         raise ConflictError("权限编码已存在")
     permission = Permission(**payload.model_dump())
     db.add(permission)
     db.commit()
+    # 新增权限码可能被任意角色引用，无法定位受影响用户，只能全量失效
     invalidate_all_authz()
     return _permission_dict(permission)
 
@@ -381,6 +412,7 @@ def create_permission(payload: PermissionCreateIn, db: Session = Depends(get_db)
 def update_permission(
     permission_id: int, payload: PermissionUpdateIn, db: Session = Depends(get_db)
 ) -> dict:
+    """修改接口权限定义；权限是全局资源，任何改动都整体失效用户权限缓存。"""
     permission = _get_permission(db, permission_id)
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(permission, field, value)
@@ -392,6 +424,7 @@ def update_permission(
 @router.delete("/permissions/{permission_id}",
                dependencies=[Depends(require_permission("rbac:permission:delete"))])
 def delete_permission(permission_id: int, db: Session = Depends(get_db)) -> dict:
+    """软删接口权限并清理角色关联；删除后所有用户的权限码集合都可能变化，需全量失效。"""
     permission = _get_permission(db, permission_id)
     db.query(RolePermission).filter(RolePermission.permission_id == permission_id).delete(
         synchronize_session=False
@@ -411,6 +444,7 @@ def list_users(
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
 ) -> dict:
+    """用户列表：用户名/昵称/邮箱/open_id 模糊搜索，支持按角色编码与状态过滤。"""
     stmt = select(User).where(User.deleted == 0)
     if keyword:
         stmt = stmt.where(or_(
@@ -420,6 +454,7 @@ def list_users(
             User.open_id.contains(keyword),
         ))
     if role_code:
+        # 角色是多对多关系，用子查询按角色反查用户 id，避免 join 后出现重复行
         stmt = stmt.where(
             User.id.in_(
                 select(UserRole.user_id)
@@ -447,6 +482,7 @@ def grant_user_roles(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict:
+    """全量覆盖用户角色；禁止把自己摘掉 ADMIN，提交后失效权限缓存并强制该用户重新登录。"""
     user = db.scalar(select(User).where(User.id == user_id, User.deleted == 0))
     if not user:
         raise NotFoundError("用户不存在")
@@ -459,13 +495,16 @@ def grant_user_roles(
         raise ValidationError("存在无效或已禁用的角色")
 
     role_codes = [r.role_code for r in roles]
+    # 防自锁：管理员不能把自己降级，否则可能再没人能进入后台
     if user.id == current.id and "ADMIN" not in role_codes:
         raise ValidationError("不能移除当前登录管理员自己的 ADMIN 角色")
 
+    # 覆盖式写入：清空旧角色后重建，保证多对多关联与 user.role 字段同步
     db.query(UserRole).filter(UserRole.user_id == user_id).delete(synchronize_session=False)
     for role in roles:
         db.add(UserRole(user_id=user_id, role_id=role.id))
 
+    # user.role 是兼容旧逻辑的单角色快照，优先级 ADMIN > 首个角色 > USER
     if "ADMIN" in role_codes:
         user.role = "ADMIN"
     elif role_codes:
@@ -474,14 +513,15 @@ def grant_user_roles(
         user.role = "USER"
 
     db.commit()
-    invalidate_user_authz(user.id)
-    revoke_user_sessions(user.id)
+    invalidate_user_authz(user.id)  # 先重建权限快照
+    revoke_user_sessions(user.id)  # 再吊销该用户全部会话，强制按新角色重新登录
     return _user_dict(db, user)
 
 
 @router.get("/users/{user_id}/authz",
             dependencies=[Depends(require_permission("rbac:user:list"))])
 def user_authz(user_id: int, db: Session = Depends(get_db)) -> dict:
+    """查看指定用户当前生效的 RBAC 快照（角色/权限/菜单），用于排障与演示。"""
     user = db.scalar(select(User).where(User.id == user_id, User.deleted == 0))
     if not user:
         raise NotFoundError("用户不存在")

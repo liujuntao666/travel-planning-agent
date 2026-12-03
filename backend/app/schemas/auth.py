@@ -1,4 +1,8 @@
-"""认证与账号相关的请求模型。"""
+"""认证与账号相关的请求模型。
+
+所有校验都放在 Pydantic 层完成，路由里只处理业务逻辑；
+密码策略（字母+数字）在注册、重置、改密三处复用同一个校验函数，避免规则漂移。
+"""
 import re
 
 from pydantic import BaseModel, Field, field_validator
@@ -8,12 +12,14 @@ EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
 
 def _check_password(value: str) -> str:
+    # 最小强度：必须同时含字母与数字；长度由各字段的 min_length 控制
     if not re.search(r"[A-Za-z]", value) or not re.search(r"\d", value):
         raise ValueError("密码必须同时包含字母与数字")
     return value
 
 
 class CaptchaMixin(BaseModel):
+    # 验证码 id 与答案分开传：id 定位 Redis 中的答案，答案只做比对不落库
     captcha_id: str = Field(min_length=8, max_length=64)
     captcha_code: str = Field(min_length=2, max_length=8)
 
@@ -33,6 +39,7 @@ class RegisterIn(CaptchaMixin):
     @field_validator("username")
     @classmethod
     def lower_username(cls, value: str) -> str:
+        # 仅去首尾空白，不做大小写折叠；用户名大小写敏感由业务层决定
         return value.strip()
 
 
@@ -56,6 +63,7 @@ class ForgotPasswordIn(CaptchaMixin):
 
 
 class ResetPasswordIn(BaseModel):
+    # reset_token 是明文凭证，服务端只存摘要；长度下限 16 防止明显伪造
     reset_token: str = Field(min_length=16, max_length=128)
     new_password: str = Field(min_length=8, max_length=64)
 
@@ -75,6 +83,7 @@ class ProfileUpdateIn(BaseModel):
     @field_validator("nickname", "email", "phone")
     @classmethod
     def strip_value(cls, value: str | None) -> str | None:
+        # 去空白后把空串统一归一成 None，配合 model_fields_set 区分「清空」与「未传」
         if value is None:
             return None
         value = value.strip()
@@ -83,6 +92,7 @@ class ProfileUpdateIn(BaseModel):
     @field_validator("email")
     @classmethod
     def check_email(cls, value: str | None) -> str | None:
+        # 更新场景允许清空，所以只在有值时才校验格式
         if value and not re.fullmatch(EMAIL_PATTERN, value):
             raise ValueError("邮箱格式不正确，例如 name@example.com")
         return value

@@ -1,3 +1,9 @@
+"""应用装配入口：中间件、异常处理、路由与启动钩子。
+
+启动顺序为「建表 -> RBAC 种子」，两步都幂等，重复启动不会产生脏数据；
+中间件按 幂等 -> 鉴权 -> CORS 注册，Starlette 中后注册者位于外层，
+所以真实请求流向是 CORS -> 鉴权 -> 幂等 -> 路由。
+"""
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -21,10 +27,11 @@ from app.common.seed import seed_rbac
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    """启动钩子：日志只配置一次，建表与种子都幂等，可安全重复执行。"""
     setup_logging()
-    settings.export_dir.mkdir(parents=True, exist_ok=True)
+    settings.export_dir.mkdir(parents=True, exist_ok=True)  # 静态目录须在 mount 之前存在
     init_db()
-    seed_rbac()
+    seed_rbac()  # 只补齐缺失记录，不覆盖线上已调整的权限配置
     yield
 
 
@@ -35,9 +42,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# 先注册的在内层：幂等只对已通过鉴权的写请求生效，避免匿名请求占用幂等记录
 app.add_middleware(IdempotencyMiddleware)
 # 注册顺序决定执行顺序：后注册的在外层，CORS 必须最外层以覆盖 401 响应
 app.add_middleware(AuthMiddleware)
+# 最外层：401/403 等中间件直接返回的响应也要带上跨域头，否则前端拿不到错误详情
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in settings.cors_origins.split(",")] if settings.cors_origins != "*" else ["*"],
@@ -47,6 +56,7 @@ app.add_middleware(
 )
 
 
+# 字段名到中文名的映射：把 pydantic 的英文校验报错翻译成可直接展示的提示
 FIELD_LABELS = {
     "username": "用户名",
     "password": "密码",
@@ -71,6 +81,7 @@ FIELD_LABELS = {
     "sort_no": "排序值",
 }
 
+# 针对格式类错误的更具体提示，优先级高于 FIELD_LABELS 的通用文案
 FIELD_HINTS = {
     "username": "用户名需为 3-32 位字母、数字或下划线",
     "password": "密码需 8-64 位且同时包含字母与数字",
@@ -85,6 +96,7 @@ FIELD_HINTS = {
 
 
 def _describe_validation_error(item: dict) -> dict:
+    """把单条 pydantic 错误翻译成 {field, label, message}，loc 去掉 body/query/path 前缀。"""
     loc = [str(part) for part in item.get("loc", []) if part not in ("body", "query", "path")]
     field = ".".join(loc)
     label = FIELD_LABELS.get(field, field or "参数")
@@ -110,6 +122,7 @@ def _describe_validation_error(item: dict) -> dict:
 
 
 async def validation_error_handler(_: object, exc: RequestValidationError) -> JSONResponse:
+    """统一 422 响应：保留逐字段 errors 供表单高亮，顶层 message 只放第一条。"""
     errors = [_describe_validation_error(item) for item in exc.errors()]
     # 顶层 message 直接给出第一条可操作的原因，避免前端只看到笼统的“参数校验失败”
     message = errors[0]["message"] if errors else "参数校验失败"
@@ -123,6 +136,7 @@ app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(HTTPException, http_error_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 
+# 导出的行程文件走静态目录直链，省去额外的下载接口与鉴权绕行
 settings.export_dir.mkdir(parents=True, exist_ok=True)
 app.mount(settings.static_mount, StaticFiles(directory=settings.export_dir), name="static")
 
@@ -138,6 +152,7 @@ app.include_router(chat.router, prefix=settings.api_prefix)
 
 @app.get("/health")
 def health() -> dict:
+    """健康检查：DB 探活失败时返回 degraded 而非 5xx，便于探针区分「可用但降级」。"""
     db_ok = True
     try:
         with engine.connect() as conn:
@@ -156,6 +171,7 @@ def health() -> dict:
 
 @app.get("/")
 def root() -> dict:
+    """根路径自描述，方便快速确认服务与文档入口。"""
     return {
         "name": settings.app_name,
         "docs": "/docs",

@@ -1,4 +1,8 @@
-"""接口拦截：统一校验 Bearer 令牌与 Redis 会话，等价于安全框架的过滤链。"""
+"""接口拦截：统一校验 Bearer 令牌与 Redis 会话，等价于安全框架的过滤链。
+
+只拦截 api_prefix 下的非白名单路径；OPTIONS 预检直接放行，否则浏览器预检会被 401 卡住。
+校验通过后把 user_id/role 写入 request.state，供路由与日志复用。
+"""
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
@@ -7,6 +11,8 @@ from app.common.config import settings
 from app.common.errors import UnauthorizedError
 from app.common.security import decode_token
 
+# 精确匹配的白名单：登录注册、找回密码、健康检查与文档入口
+# 注意是整串相等而非前缀匹配，新增子路径需显式登记
 WHITELIST = {
     "/health",
     "/",
@@ -23,8 +29,11 @@ WHITELIST = {
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
+    """全局鉴权中间件：在进入路由前完成令牌与会话校验，失败直接短路返回 401。"""
     async def dispatch(self, request, call_next):
+        """对受保护路径做令牌+会话双校验，未通过直接返回 401 而不进入路由。"""
         path = request.url.path
+        # OPTIONS 是跨域预检、非 API 路径（静态资源/文档）不参与鉴权
         if request.method == "OPTIONS" or not path.startswith(settings.api_prefix):
             return await call_next(request)
         if path in WHITELIST:
@@ -38,6 +47,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             payload = decode_token(token)
         except UnauthorizedError as exc:
             return _unauthorized(exc.message)
+        # 令牌签名有效不代表仍在线：会话被吊销后必须立即失效
         session = get_session(token)
         if not session or int(session.get("user_id", 0)) != int(payload.get("sub", 0)):
             return _unauthorized("登录会话已失效，请重新登录")
@@ -47,4 +57,5 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
 
 def _unauthorized(message: str) -> JSONResponse:
+    """与业务异常保持同构的 401 响应，便于前端统一处理。"""
     return JSONResponse(status_code=401, content={"code": "UNAUTHORIZED", "message": message})

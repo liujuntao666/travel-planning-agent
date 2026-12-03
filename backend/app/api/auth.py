@@ -1,4 +1,9 @@
-"""认证接口：验证码、注册、登录、登出、当前用户权限、忘记密码重置。"""
+"""认证接口：验证码、注册、登录、登出、当前用户权限、忘记密码重置。
+
+本模块只处理账号域能力，是唯一允许匿名访问（注册/登录/找回）的业务路由。
+除验证码、注册、登录、找回与重置外，其余接口都要求 Bearer 令牌，依赖
+get_current_user 做会话校验、load_user_authz 取权限快照；限流与失败锁定共用 Redis 计数。
+"""
 import secrets
 from datetime import datetime
 
@@ -49,6 +54,8 @@ RESET_PREFIX = "pwd:reset:"
 
 
 def client_ip(request: Request) -> str:
+    # 优先取 X-Forwarded-For 的第一个地址；该头只有在可信反向代理改写时才可靠，
+    # 直接暴露到公网时客户端可伪造，限流与锁定会因此失效，部署时需注意
     forwarded = request.headers.get("X-Forwarded-For", "")
     if forwarded:
         return forwarded.split(",", 1)[0].strip()
@@ -71,6 +78,7 @@ def _user_dict(user: User) -> dict:
 
 
 def _primary_role(authz: dict, user: User) -> str:
+    # 令牌与会话里只存一个主角色，仅用于展示和兜底；真正的权限判定始终走 load_user_authz
     if authz.get("is_admin"):
         return "ADMIN"
     roles = authz.get("roles") or []
@@ -91,8 +99,10 @@ def _login_payload(db: Session, user: User, token: str, expires_in: int, authz: 
 
 
 def _issue_login(db: Session, user: User, ip: str) -> dict:
+    # 先按当前 RBAC 快照签发 JWT，再在 Redis 建会话；两步都完成才算登录成功
     authz = load_user_authz(db, user)
     token, expires_in = issue_token(user.id, _primary_role(authz, user))
+    # create_session 同时写 token 摘要和 user->sessions 集合，后续单点/批量吊销都依赖这个集合
     create_session(
         token,
         user.id,
@@ -108,12 +118,15 @@ def _issue_login(db: Session, user: User, ip: str) -> dict:
 
 @router.get("/captcha")
 def captcha() -> dict:
+    """生成图形验证码，返回 captcha_id 与图片；答案只存 Redis，不随响应下发。"""
     return generate_captcha()
 
 
 @router.post("/register")
 def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """注册并直接登录：IP 限流 + 验证码校验，用户名/open_id 唯一，注册成功即签发会话。"""
     ip = client_ip(request)
+    # 先限流再验验证码：避免被刷时白白消耗验证码生成与 Redis 查询
     enforce(
         f"register:ip:{ip}",
         settings.register_rate_limit,
@@ -123,6 +136,7 @@ def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db
     if not verify_captcha(payload.captcha_id, payload.captcha_code):
         raise ValidationError("验证码错误或已失效")
 
+    # 账号体系用 acct:<username> 合成 open_id，与第三方登录共用同一个唯一键
     exists = db.scalar(
         select(User).where(
             or_(User.username == payload.username, User.open_id == f"acct:{payload.username}")
@@ -143,37 +157,47 @@ def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db
         status=1,
     )
     db.add(user)
-    db.flush()
+    db.flush()  # 先拿到自增 id，才能写 UserRole
     role = db.scalar(select(Role).where(Role.role_code == "USER", Role.deleted == 0))
     if role:
+        # 角色表被清空时不阻塞注册，权限由 load_user_authz 回退到 user.role
         db.add(UserRole(user_id=user.id, role_id=role.id))
     db.commit()
-    return _issue_login(db, user, ip)
+    return _issue_login(db, user, ip)  # 注册即登录，省去前端再跳一次登录
 
 
 @router.post("/login")
 def login(payload: PasswordLoginIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """密码登录：限流 → 锁定 → 验证码 → 密码 → 状态，五道检查顺序固定不可调换。"""
     ip = client_ip(request)
+    # 顺序不能换：限流最便宜，锁定次之，验证码再挡住脚本，密码校验要查库+哈希最贵，状态放最后。
+    # 若先校验密码再限流，暴力破解就能绕过限流并放大数据库压力；若先判状态，禁用账号会变成探测信号。
+    # 1) 按 IP 限流，最早拦截高频请求
     enforce(
         f"login:ip:{ip}",
         settings.login_rate_limit,
         settings.login_rate_window_s,
         "登录请求过于频繁，请稍后再试",
     )
+    # 2) 账号或 IP 失败次数达阈值则临时锁定，避免继续消耗昂贵的密码校验
     if login_locked(payload.username, ip):
         raise UnauthorizedError("登录失败次数过多，账号已临时锁定，请稍后再试")
+    # 3) 验证码在查库前校验，防止脚本直接压到数据库
     if not verify_captcha(payload.captcha_id, payload.captcha_code):
         raise ValidationError("验证码错误或已失效")
 
+    # 4) 账号不存在与密码错误合并成同一句提示，避免账号枚举
     user = db.scalar(
         select(User).where(User.username == payload.username, User.deleted == 0)
     )
     if not user or not verify_password(payload.password, user.password_hash):
-        record_login_failure(payload.username, ip)
+        record_login_failure(payload.username, ip)  # 只在失败时计数
         raise UnauthorizedError("账号或密码错误")
+    # 5) 密码正确后再判状态，禁用账号同样返回 401 但不计入失败次数
     if (user.status or 1) != 1:
         raise UnauthorizedError("账号已被禁用，请联系管理员")
 
+    # 登录成功必须清零失败计数，否则窗口内继续累计会误触发锁定
     clear_login_failures(payload.username, ip)
     user.last_login_at = datetime.now()
     db.commit()
@@ -185,6 +209,7 @@ def logout(
     current: User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> dict:
+    """登出：只吊销当前令牌对应的会话，其他设备不受影响；无令牌也返回成功以保持幂等。"""
     if credentials:
         revoke_session(credentials.credentials, current.id)
     return {"message": "已安全退出登录"}
@@ -192,6 +217,7 @@ def logout(
 
 @router.get("/me")
 def me(current: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    """返回当前用户、RBAC 快照与在线会话数；权限读 Redis 缓存，不每次全量查库。"""
     authz = load_user_authz(db, current)
     return {
         "user": _user_dict(current),
@@ -212,6 +238,8 @@ def update_profile(
     current: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
+    """更新个人资料：只处理请求体里显式出现的字段，字段缺省即保持不变。"""
+    # model_fields_set 用来区分「没传」与「传了空串」，空串用于清空字段
     provided = payload.model_fields_set
 
     if "nickname" in provided:
@@ -220,6 +248,7 @@ def update_profile(
         current.nickname = payload.nickname
 
     if "email" in provided:
+        # 邮箱允许清空，只有非空时才做唯一性检查，且排除自己
         if payload.email:
             duplicated = db.scalar(
                 select(User).where(
@@ -248,9 +277,12 @@ def change_password(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> dict:
+    """修改密码：校验原密码后更新，并吊销除当前令牌外的其他会话。"""
     ip = client_ip(request)
+    # 按用户维度限流，防止拿到令牌后反复爆破原密码
     enforce(f"pwd:change:{current.id}", 5, 300, "修改密码过于频繁，请稍后再试")
 
+    # 第三方免密账号可能没有 password_hash，这里一并视为原密码错误
     if not current.password_hash or not verify_password(payload.old_password, current.password_hash):
         raise ValidationError("原密码不正确")
     if payload.old_password == payload.new_password:
@@ -260,9 +292,10 @@ def change_password(
     db.commit()
 
     revoked = 0
+    # 保留当前设备的令牌，其余会话全部失效；这样改密后本端无需重新登录
     if credentials and credentials.credentials:
         revoked = revoke_other_sessions(current.id, credentials.credentials)
-    clear_login_failures(current.username or "", ip)
+    clear_login_failures(current.username or "", ip)  # 顺带解除该账号的失败锁定
 
     message = "密码已更新，其他设备已退出登录" if revoked else "密码已更新"
     return {"message": message, "revoked_sessions": revoked}
@@ -272,6 +305,7 @@ def change_password(
 def forgot_password(
     payload: ForgotPasswordIn, request: Request, db: Session = Depends(get_db)
 ) -> dict:
+    """发起找回：验证码通过后生成一次性重置凭证；不区分账号是否存在，防止账号枚举。"""
     ip = client_ip(request)
     enforce(f"forgot:ip:{ip}", 5, 300, "找回密码请求过于频繁，请稍后再试")
     if not verify_captcha(payload.captcha_id, payload.captcha_code):
@@ -283,6 +317,7 @@ def forgot_password(
             or_(User.username == payload.account, User.email == payload.account),
         )
     )
+    # 无论账号是否存在都返回同一句提示，只有存在时才带 reset_token，避免被用来探测账号
     response = {
         "message": "如果账号存在，重置凭证已生成，请在有效期内完成重置",
         "expires_in": settings.password_reset_ttl_s,
@@ -291,6 +326,7 @@ def forgot_password(
         response["reset_token"] = None
         return response
 
+    # 明文 token 只在这里返回一次，服务端仅存其摘要；先删同摘要键确保旧值被覆盖
     token = secrets.token_urlsafe(32)
     cache_delete(f"{RESET_PREFIX}{token_digest(token)}")
     from app.common.redis_client import cache_set
@@ -308,9 +344,11 @@ def forgot_password(
 def reset_password(
     payload: ResetPasswordIn, request: Request, db: Session = Depends(get_db)
 ) -> dict:
+    """用一次性凭证重置密码：校验凭证 → 改密 → 删凭证 → 吊销全部会话与权限缓存。"""
     ip = client_ip(request)
     enforce(f"reset:ip:{ip}", 10, 300, "重置请求过于频繁，请稍后再试")
 
+    # 凭证 key 用摘要拼接，Redis 里不出现明文 token
     key = f"{RESET_PREFIX}{token_digest(payload.reset_token)}"
     raw = cache_get(key)
     if not raw:
@@ -321,8 +359,8 @@ def reset_password(
 
     user.password_hash = hash_password(payload.new_password)
     db.commit()
-    cache_delete(key)
-    revoke_user_sessions(user.id)
-    invalidate_user_authz(user.id)
+    cache_delete(key)  # 一次性语义：用后即删，防重放
+    revoke_user_sessions(user.id)  # 所有设备下线，强制用新密码重新登录
+    invalidate_user_authz(user.id)  # 权限快照随会话一起重建，避免旧快照残留
     clear_login_failures(user.username or "", ip)
     return {"message": "密码已重置，请使用新密码登录"}

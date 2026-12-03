@@ -1,6 +1,8 @@
 """RBAC 种子数据：角色、菜单、接口权限与演示账号。
 
 在应用启动时幂等执行：仅补齐缺失记录，不覆盖已有配置。
+软删记录会被复活但字段保持原样，已改过的密码也不会被重置，
+这样运营在后台调整的授权与口令不会因重启被覆盖。
 """
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -111,6 +113,7 @@ ROLE_PERMISSIONS = {
 
 
 def _get_or_create_role(db: Session, code: str, name: str, description: str) -> Role:
+    """按编码取角色，缺失则创建；已存在只复活软删，不覆盖名称与描述。"""
     role = db.scalar(select(Role).where(Role.role_code == code))
     if role:
         if role.deleted:
@@ -118,12 +121,13 @@ def _get_or_create_role(db: Session, code: str, name: str, description: str) -> 
         return role
     role = Role(role_code=code, role_name=name, description=description, status=1)
     db.add(role)
-    db.flush()
+    db.flush()  # 立刻取到自增 id，供后续关联表使用
     return role
 
 
 def _get_or_create_menu(db: Session, code: str, name: str, parent_id: int | None,
                         path: str | None, icon: str | None, sort_no: int) -> Menu:
+    """按编码取菜单，缺失则创建；已存在只复活软删，不覆盖路径与排序。"""
     menu = db.scalar(select(Menu).where(Menu.menu_code == code))
     if menu:
         if menu.deleted:
@@ -138,6 +142,7 @@ def _get_or_create_menu(db: Session, code: str, name: str, parent_id: int | None
 
 def _get_or_create_permission(db: Session, code: str, name: str, resource: str,
                               method: str, api_path: str) -> Permission:
+    """按编码取接口权限，缺失则创建；已存在只复活软删，不覆盖方法/路径。"""
     permission = db.scalar(select(Permission).where(Permission.perm_code == code))
     if permission:
         if permission.deleted:
@@ -151,6 +156,7 @@ def _get_or_create_permission(db: Session, code: str, name: str, resource: str,
 
 
 def _link_role_menu(db: Session, role_id: int, menu_id: int) -> None:
+    """建立角色-菜单关联；已存在则跳过，配合唯一约束避免重复插入。"""
     exists = db.scalar(
         select(RoleMenu).where(RoleMenu.role_id == role_id, RoleMenu.menu_id == menu_id)
     )
@@ -159,6 +165,7 @@ def _link_role_menu(db: Session, role_id: int, menu_id: int) -> None:
 
 
 def _link_role_permission(db: Session, role_id: int, permission_id: int) -> None:
+    """建立角色-权限关联；已存在则跳过。"""
     exists = db.scalar(
         select(RolePermission).where(
             RolePermission.role_id == role_id, RolePermission.permission_id == permission_id
@@ -169,6 +176,7 @@ def _link_role_permission(db: Session, role_id: int, permission_id: int) -> None
 
 
 def _link_user_role(db: Session, user_id: int, role_id: int) -> None:
+    """建立用户-角色关联；已存在则跳过。"""
     exists = db.scalar(
         select(UserRole).where(UserRole.user_id == user_id, UserRole.role_id == role_id)
     )
@@ -178,6 +186,7 @@ def _link_user_role(db: Session, user_id: int, role_id: int) -> None:
 
 def _ensure_account(db: Session, username: str, password: str, nickname: str,
                     role_code: str, role_id: int) -> User:
+    """确保账号存在：新建时写初始密码，已存在则保留原密码，只补角色关联。"""
     user = db.scalar(select(User).where(User.username == username))
     if not user:
         user = User(
@@ -193,12 +202,14 @@ def _ensure_account(db: Session, username: str, password: str, nickname: str,
         db.add(user)
         db.flush()
     elif not user.password_hash:
+        # 仅当账号从未设置密码时才补默认口令，避免覆盖用户改过的密码
         user.password_hash = hash_password(password)
     _link_user_role(db, user.id, role_id)
     return user
 
 
 def _seed_tags(db: Session) -> int:
+    """补齐标签字典，返回本次新增数量；已有标签保持原描述与排序。"""
     existing = {code for code in db.scalars(select(TagDict.tag_code))}
     created = 0
     for code, name, category, desc, sort_no in TAGS:
@@ -219,11 +230,13 @@ def _seed_tags(db: Session) -> int:
 
 
 def seed_rbac() -> dict:
+    """执行全部种子逻辑并返回统计；settings.seed_rbac 关闭时直接跳过。"""
     if not settings.seed_rbac:
         return {"skipped": True}
     with SessionLocal() as db:
         roles = {code: _get_or_create_role(db, code, name, desc) for code, name, desc in ROLES}
         menus = {}
+        # 菜单按列表顺序创建，父节点先于子节点，因此可直接用 parent_code 取 id
         for code, name, parent_code, path, icon, sort_no in MENUS:
             parent_id = menus[parent_code].id if parent_code else None
             menus[code] = _get_or_create_menu(db, code, name, parent_id, path, icon, sort_no)
@@ -256,7 +269,7 @@ def seed_rbac() -> dict:
             roles["USER"].id,
         )
         tags = _seed_tags(db)
-        db.commit()
+        db.commit()  # 整体一次提交，任一环节异常则全部回滚
 
     summary = {
         "roles": len(roles),

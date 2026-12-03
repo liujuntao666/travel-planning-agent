@@ -1,3 +1,8 @@
+"""资源与字典接口：城市、景点、酒店、行程风格、出行锦囊、工具调用日志。
+
+路由级统一要求 resource:read；工具日志额外要求 system:log:read。
+字典类数据读多写少，统一走 Redis 读穿缓存（cache_get_json 未命中再查库回填），TTL 600 秒。
+"""
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import distinct, or_, select
 from sqlalchemy.orm import Session
@@ -56,13 +61,14 @@ def _hotel_dict(h: Hotel) -> dict:
 
 @router.get("/resources/cities")
 def cities(db: Session = Depends(get_db)) -> list[str]:
+    """城市字典：合并景点/酒店/餐厅三张表的去重城市，结果缓存 600 秒。"""
     cached = cache_get_json(CITY_CACHE_KEY)
     if cached:
         return cached
     values = set(db.scalars(select(distinct(Poi.city)).where(Poi.deleted == 0)))
     values |= set(db.scalars(select(distinct(Hotel.city)).where(Hotel.deleted == 0)))
     values |= set(db.scalars(select(distinct(Restaurant.city)).where(Restaurant.deleted == 0)))
-    result = sorted(v for v in values if v)
+    result = sorted(v for v in values if v)  # 过滤空城市并排序，保证缓存内容稳定
     cache_set_json(CITY_CACHE_KEY, result, CACHE_TTL_S)
     return result
 
@@ -75,6 +81,7 @@ def pois(
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
 ) -> dict:
+    """景点列表：城市/关键词/类别过滤，分页且排序字段受白名单限制。"""
     stmt = select(Poi).where(Poi.deleted == 0)
     if city:
         stmt = stmt.where(Poi.city == city)
@@ -102,6 +109,7 @@ def hotels(
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
 ) -> dict:
+    """酒店列表：城市/关键词/星级/类型过滤，星级范围限定 1-5。"""
     stmt = select(Hotel).where(Hotel.deleted == 0)
     if city:
         stmt = stmt.where(Hotel.city == city)
@@ -123,11 +131,13 @@ def hotels(
 
 @router.get("/meta/styles")
 def styles(db: Session = Depends(get_db)) -> list[dict]:
+    """行程风格字典：优先读表，表为空时回退到代码内置的 DEFAULT_STYLES，结果同样缓存。"""
     cached = cache_get_json(STYLE_CACHE_KEY)
     if cached:
         return cached
     rows = db.scalars(select(TripStyle).where(TripStyle.deleted == 0)).all()
     if not rows:
+        # 初始化脚本未灌数据时的兜底，保证前端风格选择器永远有值可选
         result = [
             {"style_code": code, "style_name": name, "min_poi_per_day": min_poi,
              "max_poi_per_day": max_poi, "pace": pace, "poi_weight": weight,
@@ -153,13 +163,14 @@ def dictionaries(db: Session = Depends(get_db)) -> dict:
     cached = cache_get_json(DICT_CACHE_KEY)
     if cached:
         return cached
+    # 复用 cities()/styles() 的读穿缓存，避免聚合接口重复查库
     city_list = cities(db)
     style_list = styles(db)
     tips_rows = db.scalars(
         select(TravelTips)
         .where(TravelTips.status == 1, TravelTips.deleted == 0)
         .order_by(TravelTips.id)
-        .limit(200)
+        .limit(200)  # 锦囊只取启用状态的前 200 条，防止聚合响应过大
     ).all()
     payload = {
         "cities": city_list,
@@ -183,6 +194,7 @@ def tips(
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
 ) -> dict:
+    """出行锦囊列表：只返回启用状态；按城市过滤时同时包含全国通用（city 为空）的条目。"""
     stmt = select(TravelTips).where(TravelTips.status == 1, TravelTips.deleted == 0)
     if city:
         stmt = stmt.where(or_(TravelTips.city == city, TravelTips.city.is_(None)))
@@ -218,6 +230,7 @@ def tool_logs(
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
 ) -> dict:
+    """工具调用日志：排障用，除路由级 resource:read 外还需 system:log:read。"""
     stmt = select(ToolCallLog).where(ToolCallLog.deleted == 0)
     if trace_id:
         stmt = stmt.where(ToolCallLog.trace_id == trace_id)

@@ -1,3 +1,8 @@
+"""审计与工具日志：外部工具调用记录、内容审核记录。
+
+日志表只追加不修改，用于排障与合规追溯；tool 日志按 call_id 唯一，
+content 审核日志存内容摘要而非原文，避免敏感文本二次落库。
+"""
 from datetime import datetime
 
 from sqlalchemy import JSON, BigInteger, DateTime, Integer, String
@@ -7,6 +12,7 @@ from app.models.base import AuditMixin, Base, PKMixin
 
 
 class ToolCallLog(Base, PKMixin, AuditMixin):
+    """外部工具调用流水；call_id 唯一，cost_ms/status/degrade_flag 用于观测降级率与耗时。"""
     __tablename__ = "t_tool_call_log"
 
     call_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
@@ -26,6 +32,7 @@ class ToolCallLog(Base, PKMixin, AuditMixin):
 
 
 class ContentAuditLog(Base, PKMixin, AuditMixin):
+    """内容审核记录；只存摘要与结论，原文留在业务表，减少敏感信息扩散。"""
     __tablename__ = "t_content_audit_log"
 
     biz_type: Mapped[str] = mapped_column(String(32), nullable=False)

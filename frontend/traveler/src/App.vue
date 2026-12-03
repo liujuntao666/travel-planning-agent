@@ -323,6 +323,42 @@ async function newConversation() {
   }
 }
 
+const pendingDelete = ref<ConversationSummary | null>(null)
+const deleting = ref(false)
+
+function askDelete(item: ConversationSummary) {
+  if (streaming.value) return
+  pendingDelete.value = item
+}
+
+async function confirmDelete() {
+  const target = pendingDelete.value
+  if (!target || deleting.value) return
+  deleting.value = true
+  try {
+    await api.deleteConversation(target.id)
+    pendingDelete.value = null
+    conversations.value = conversations.value.filter((item) => item.id !== target.id)
+    if (activeId.value === target.id) {
+      activeId.value = null
+      messages.value = []
+      slots.value = {}
+      missingSlots.value = []
+      trip.value = null
+      versions.value = []
+      exportRecords.value = []
+      compareResult.value = null
+      errorMsg.value = ''
+      if (conversations.value.length) await openConversation(conversations.value[0].id)
+    }
+    showToast('规划已删除')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '删除失败')
+  } finally {
+    deleting.value = false
+  }
+}
+
 async function openConversation(conversationId: number) {
   if (streaming.value) return
   activeId.value = conversationId
@@ -748,23 +784,35 @@ onMounted(async () => {
         </button>
 
         <nav class="conversation-list">
-          <button
-            v-for="item in conversations"
-            :key="item.id"
-            type="button"
-            class="conversation-item"
-            :class="{ active: item.id === activeId }"
-            @click="openConversation(item.id)"
-          >
-            <span class="conversation-title">{{ item.title || '未命名会话' }}</span>
-            <span class="conversation-meta">
-              <span>{{ intentLabels[item.last_intent || ''] || '规划中' }}</span>
-              <span class="conversation-count">{{ item.message_count || 0 }} 条</span>
-            </span>
-            <span v-if="item.last_message_at" class="conversation-time">
-              {{ formatDateTime(item.last_message_at) }}
-            </span>
-          </button>
+          <div v-for="item in conversations" :key="item.id" class="conversation-row">
+            <button
+              type="button"
+              class="conversation-item"
+              :class="{ active: item.id === activeId }"
+              @click="openConversation(item.id)"
+            >
+              <span class="conversation-title">{{ item.title || '未命名会话' }}</span>
+              <span class="conversation-meta">
+                <span>{{ intentLabels[item.last_intent || ''] || '规划中' }}</span>
+                <span class="conversation-count">{{ item.message_count || 0 }} 条</span>
+              </span>
+              <span v-if="item.last_message_at" class="conversation-time">
+                {{ formatDateTime(item.last_message_at) }}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="conversation-delete"
+              :disabled="streaming"
+              :aria-label="`删除规划：${item.title || '未命名会话'}`"
+              title="删除规划"
+              @click.stop="askDelete(item)"
+            >
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path d="M6 2h4a1 1 0 0 1 1 1v1h2.2a.6.6 0 1 1 0 1.2h-.5l-.6 8.1A1.6 1.6 0 0 1 10.5 15h-5a1.6 1.6 0 0 1-1.6-1.5L3.3 5.2h-.5a.6.6 0 0 1 0-1.2H5V3a1 1 0 0 1 1-1Zm1.2 1.2v.8h1.6V3.2H7.2Zm-1.9 1.9.6 8.2a.4.4 0 0 0 .4.4h5a.4.4 0 0 0 .4-.4l.6-8.2H5.3Z" fill="currentColor" />
+              </svg>
+            </button>
+          </div>
           <p v-if="!conversations.length" class="sidebar-empty muted">
             还没有会话，直接输入旅行需求即可开始。
           </p>
@@ -827,6 +875,31 @@ onMounted(async () => {
       />
 
       <ChatWidget v-if="user" :user="user" />
+
+      <transition name="fade">
+        <div
+          v-if="pendingDelete"
+          class="confirm-mask"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-title"
+        >
+          <div class="confirm-box">
+            <h3 id="confirm-title">删除这个规划？</h3>
+            <p class="confirm-text">
+              「{{ pendingDelete.title || '未命名会话' }}」的对话记录与行程会一并移除，删除后不可恢复。
+            </p>
+            <div class="confirm-actions">
+              <button type="button" class="confirm-btn ghost" :disabled="deleting" @click="pendingDelete = null">
+                取消
+              </button>
+              <button type="button" class="confirm-btn danger" :disabled="deleting" @click="confirmDelete">
+                {{ deleting ? '删除中…' : '确认删除' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </transition>
     </template>
 
     <transition name="toast">
@@ -1373,6 +1446,138 @@ onMounted(async () => {
   background: var(--accent-soft);
   border-color: transparent;
   box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.conversation-row {
+  position: relative;
+}
+
+.conversation-row .conversation-item {
+  padding-right: 36px;
+  width: 100%;
+}
+
+.conversation-delete {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+
+.conversation-row:hover .conversation-delete,
+.conversation-row:focus-within .conversation-delete {
+  opacity: 1;
+}
+
+.conversation-delete:hover:not(:disabled) {
+  background: #fdecec;
+  color: #b42318;
+}
+
+.conversation-delete:disabled {
+  opacity: 0;
+  cursor: not-allowed;
+}
+
+@media (hover: none) {
+  .conversation-delete {
+    opacity: 1;
+  }
+}
+
+.confirm-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(2px);
+}
+
+.confirm-box {
+  width: min(360px, 100%);
+  padding: 20px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.confirm-box h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.confirm-text {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.confirm-btn {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.confirm-btn.ghost {
+  border-color: var(--line-strong);
+  background: transparent;
+  color: var(--ink);
+}
+
+.confirm-btn.ghost:hover:not(:disabled) {
+  background: var(--panel-alt);
+}
+
+.confirm-btn.danger {
+  background: #d92d20;
+  color: #fff;
+}
+
+.confirm-btn.danger:hover:not(:disabled) {
+  background: #b42318;
+}
+
+.confirm-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.16s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
 }
 
 .conversation-title {

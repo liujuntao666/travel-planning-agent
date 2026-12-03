@@ -1,3 +1,8 @@
+"""列表查询三件套：分页参数、排序解析、统一返回结构。
+
+排序字段必须走白名单映射到真实列对象，既防止把用户输入直接拼进 SQL，
+也避免传入不存在的属性导致 ORM 报错；过滤条件由各接口自行追加。
+"""
 from typing import Any
 
 from fastapi import Query
@@ -28,9 +33,11 @@ class PageParams:
 
 
 def _resolve_sort(sort: str | None, allowed: dict[str, Any], default: str):
+    """把 "字段:方向" 解析为 (列对象, 是否倒序)；字段不在白名单或方向非法即 422。"""
     raw = (sort or default).strip()
     field, _, direction = raw.partition(":")
     direction = (direction or "desc").lower()
+    # 白名单同时承担防注入与防拼错：只接受映射表里登记过的字段名
     if field not in allowed:
         raise ValidationError(
             f"不支持的排序字段「{field}」，可选：{', '.join(sorted(allowed))}"
@@ -47,6 +54,11 @@ def paginate(
     allowed_sort: dict[str, Any],
     default_sort: str,
 ) -> dict:
+    """对任意 select 语句做总数统计 + 排序 + 分页，返回统一结构。
+
+    总数用子查询重新 count，调用方传入的过滤条件会自动生效；
+    排序必须在分页之前应用，否则会先截断再排序得到错误结果。
+    """
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     column, desc = _resolve_sort(params.sort, allowed_sort, default_sort)
     rows = db.scalars(

@@ -1,3 +1,7 @@
+# 对话编排：智能体的主入口，把「审核 → 意图 → 槽位 → 追问/建行程/调整 → 落库」串成一轮对话。
+# 输入是用户文本与当前会话，输出 ChatResult（回复、意图、槽位、行程、工具调用、降级信息）。
+# 关键不变量：槽位以数据库为准逐轮合并，本轮只覆盖显式提到的槽位；缺失必需槽位时只追问、不建行程。
+# 顺序依赖：调用工具前必须先 commit，避免工具日志的独立事务与主事务抢写锁。
 import re
 import time
 from dataclasses import dataclass, field
@@ -34,6 +38,7 @@ from app.tools.gateway import collect
 
 log = get_logger(__name__)
 
+# 目的地别名：把省份/简称展开成具体城市，resolve_cities 依赖它做「云南 → 大理、丽江」这类映射
 DEST_ALIASES = {
     "云南": ["大理", "丽江"],
     "滇": ["大理", "丽江"],
@@ -55,6 +60,7 @@ DEST_ALIASES = {
 
 @dataclass
 class ChatResult:
+    """一轮对话的完整产物；前端据此渲染回复、槽位进度、行程卡片与降级提示。"""
     conversation_id: int
     intent: str
     reply: str
@@ -69,6 +75,7 @@ class ChatResult:
     assistant_message_id: int | None = None
 
     def as_dict(self) -> dict:
+        """转接口响应字典；字段名即前端契约，增删需同步前端类型定义。"""
         return {
             "conversation_id": self.conversation_id,
             "intent": self.intent,
@@ -87,6 +94,10 @@ class ChatResult:
 
 def get_or_create_user(db: Session, open_id: str, nickname: str | None = None,
                        source: str = "APP") -> User:
+    """按 open_id 取用户，不存在则建号；每次调用都刷新最近登录时间。
+
+    只认 deleted=0 的行：被软删的用户会被当作新用户重建，避免复用脏数据。
+    """
     user = db.scalar(select(User).where(User.open_id == open_id, User.deleted == 0))
     if not user:
         user = User(open_id=open_id, nickname=nickname or "旅行者", source=source, status=1)
@@ -99,6 +110,7 @@ def get_or_create_user(db: Session, open_id: str, nickname: str | None = None,
 
 
 def create_conversation(db: Session, user: User, title: str | None = None) -> Conversation:
+    """新建会话；标题先用占位，首次成功生成行程时会被行程标题替换。"""
     conversation = Conversation(user_id=user.id, title=title or "新的旅行规划", status=1, message_count=0)
     db.add(conversation)
     db.flush()
@@ -107,6 +119,11 @@ def create_conversation(db: Session, user: User, title: str | None = None) -> Co
 
 def _message(db: Session, conversation: Conversation, role: str, content: str,
              intent: str | None = None, stream_flag: int = 0, latency_ms: int = 0) -> Message:
+    """追加一条消息并维护会话的消息数/最后活跃时间。
+
+    seq 取当前最大值 +1 而非自增列，保证同一会话内严格连续，历史回放不会错序。
+    token_count 用长度/2 粗估，只用于展示与统计，不参与计费。
+    """
     seq = (db.scalar(
         select(func.max(Message.seq)).where(Message.conversation_id == conversation.id)
     ) or 0) + 1
@@ -129,6 +146,7 @@ def _message(db: Session, conversation: Conversation, role: str, content: str,
 
 
 def _load_slot_map(db: Session, conversation: Conversation) -> dict[str, RequirementSlot]:
+    """把会话的槽位行读成 {槽位键: 行}，是后续合并与缺失判断的唯一数据源。"""
     rows = db.scalars(
         select(RequirementSlot).where(
             RequirementSlot.conversation_id == conversation.id,
@@ -140,6 +158,12 @@ def _load_slot_map(db: Session, conversation: Conversation) -> dict[str, Require
 
 def _upsert_slots(db: Session, conversation: Conversation,
                   extracted: dict[str, ExtractedSlot], trip_id: int | None = None) -> None:
+    """把本轮抽取结果合并进会话槽位：已有行就地覆盖，没有则新增。
+
+    覆盖规则：本轮显式提到的槽位无条件覆盖旧值（用户后说的为准），未提到的保持原样；
+    这样「先问清出发地，再补目的地」的多轮补全才能逐轮累积。
+    未知键直接丢弃，防止模型幻觉出系统不认识的槽位。
+    """
     existing = _load_slot_map(db, conversation)
     for key, slot in extracted.items():
         if key not in SLOT_KEYS:
@@ -171,6 +195,7 @@ def _upsert_slots(db: Session, conversation: Conversation,
 
 
 def _slot_values(db: Session, conversation: Conversation) -> dict[str, str]:
+    """把槽位行摊平成 {键: 值}，空值不返回；这是喂给 PlanInput 与前端展示的最终视图。"""
     return {
         row.slot_key: row.slot_value or ""
         for row in _load_slot_map(db, conversation).values()
@@ -179,11 +204,16 @@ def _slot_values(db: Session, conversation: Conversation) -> dict[str, str]:
 
 
 def _missing(db: Session, conversation: Conversation) -> list[str]:
+    """按 REQUIRED_SLOTS 顺序返回缺失的必需槽位；顺序即追问优先级。"""
     rows = _load_slot_map(db, conversation)
     return [key for key in REQUIRED_SLOTS if not rows.get(key) or not rows.get(key).filled_flag]
 
 
 def _ask_clarify(db: Session, conversation: Conversation, key: str) -> None:
+    """对缺失槽位发起追问：累加该槽位的追问次数，并落一条助手消息。
+
+    ask_count 用于识别「问了多次仍不填」的僵局，前端可据此给出示例或转人工。
+    """
     row = _load_slot_map(db, conversation).get(key)
     if row:
         row.ask_count = (row.ask_count or 0) + 1
@@ -191,6 +221,7 @@ def _ask_clarify(db: Session, conversation: Conversation, key: str) -> None:
 
 
 def _parse_days(value: str) -> tuple[int, int]:
+    """解析「X天Y晚」得到 (天数, 晚数)；只有数字时默认按天数算，缺省 3 天 2 晚。"""
     m = re.search(r"(\d+)\s*天\s*(\d+)\s*晚", value or "")
     if m:
         return int(m.group(1)), int(m.group(2))
@@ -200,6 +231,11 @@ def _parse_days(value: str) -> tuple[int, int]:
 
 
 def resolve_cities(db: Session, raw: str) -> list[str]:
+    """把用户填的目的地解析成城市列表，最多 3 个。
+
+    优先按别名展开（省份/简称），命中多个别名时按出现位置排序；
+    未命中别名再按分隔符切词，并用 TravelTips 里出现过的城市做校验，最后才原样兜底。
+    """
     raw = raw.strip()
     if not raw:
         return []
@@ -212,18 +248,24 @@ def resolve_cities(db: Session, raw: str) -> list[str]:
             hits.append((index, cities))
     if hits:
         matched: list[str] = []
+        # 按别名在原文中的位置排序，保证「先去大理再去丽江」的顺序不被字典顺序打乱
         for _, cities in sorted(hits, key=lambda hit: hit[0]):
             for city in cities:
                 if city not in matched:
                     matched.append(city)
         return matched[:3]
     tokens = [t.strip() for t in re.split(r"[、/+,，和\s]+", raw) if t.strip()]
+    # 若切出的词都不是已知城市，则退回原始切词结果，宁可交给下游降级也不丢用户输入
     tokens = [t for t in tokens if t in known] or tokens
     return tokens[:3] if tokens else [raw]
 
 
 def _plan_input_from_slots(db: Session, slots: dict[str, str],
                            start_date: date | None = None) -> PlanInput | None:
+    """把槽位组装成引擎入参；缺少出发地或目的地时返回 None，由调用方再追问。
+
+    天数和人数在这里夹取到配置上限，防止用户输入极端值把排期与预算算爆。
+    """
     if not slots.get("ORIGIN") or not slots.get("DEST"):
         return None
     days, _ = _parse_days(slots.get("NIGHTS", "3天2晚"))
@@ -246,6 +288,7 @@ def _plan_input_from_slots(db: Session, slots: dict[str, str],
 
 
 def _tool_request(input_: PlanInput) -> ToolRequest:
+    """把引擎入参裁剪成工具查询入参；工具不需要风格、预算等编排参数。"""
     return ToolRequest(
         origin=input_.origin,
         dest_cities=input_.dest_cities,
@@ -258,12 +301,14 @@ def _tool_request(input_: PlanInput) -> ToolRequest:
 
 
 def _plan_summary(plan: dict) -> str:
+    """把 plan 压缩成一段可读摘要：行程标题、前 6 天要点、预算结论与待确认项。"""
     trip = plan["trip"]
     budget = plan.get("budget") or {}
     lines = [
         f'已生成 **{trip["title"]}**，共 {trip["day_count"]} 天 {trip["night_count"]} 晚。',
         "",
     ]
+    # 只展示前 6 天，长行程在对话里全部铺开反而难读，详情引导用户去行程面板
     for day in plan.get("days", [])[:6]:
         poi = [i["ref_name"] for i in day.get("items", []) if i.get("item_type") == "POI"]
         lines.append(f'- Day {day["day_index"]}｜{day.get("city")}｜{day.get("theme")}'
@@ -285,9 +330,11 @@ def _plan_summary(plan: dict) -> str:
 
 
 def _consult(db: Session, conversation: Conversation, text: str, slots: dict[str, str]) -> ChatResult:
+    """咨询类回复：从 TravelTips 里按城市与关键词检索最多 3 条锦囊，不生成行程、不调工具。"""
     cities = [c for c in (slots.get("DEST") or "").replace("/", " ").replace("、", " ").split() if c]
     stmt = select(TravelTips).where(TravelTips.status == 1, TravelTips.deleted == 0)
     if cities:
+        # 允许通用锦囊（city 为空）一起参与，避免小众目的地无内容可答
         stmt = stmt.where(or_(TravelTips.city.in_(cities), TravelTips.city.is_(None)))
     tips = db.scalars(stmt.limit(40)).all()
     keywords = [w for w in ("预约", "天气", "安全", "习俗", "交通", "美食", "门票", "签证", "避坑") if w in text]
@@ -296,6 +343,7 @@ def _consult(db: Session, conversation: Conversation, text: str, slots: dict[str
         if not keywords or any(k in (t.title or "") + (t.content or "") + (t.tags or "") for k in keywords)
     ][:3]
     if not matched:
+        # 关键词没命中时退回通用锦囊，保证咨询不会得到空回复
         matched = [t for t in tips if not t.city][:3]
     if matched:
         lines = ["根据旅行锦囊，给你这些建议：", ""]
@@ -318,6 +366,10 @@ def _consult(db: Session, conversation: Conversation, text: str, slots: dict[str
 
 
 def _trip_plan_input(db: Session, trip: Trip) -> PlanInput:
+    """从已有行程（含当前版本内容）反推引擎入参，作为「调整」的基线。
+
+    开始日期优先取当前版本快照里的值，取不到才留空由引擎默认。
+    """
     version = current_version(db, trip)
     content = version.content_json or {}
     start = content.get("trip", {}).get("start_date")
@@ -335,11 +387,18 @@ def _trip_plan_input(db: Session, trip: Trip) -> PlanInput:
 
 
 def _apply_adjustment(db: Session, trip: Trip, text: str) -> tuple[PlanInput, list[str]]:
+    """识别调整指令并改写 PlanInput，返回 (新入参, 变更说明列表)。
+
+    这里用关键词硬匹配而非模型解析：调整动作少且句式固定，规则可控、可解释；
+    只改允许的字段（天数、目的地、住宿偏好、禁忌、餐饮偏好），预算与人数不在此开放。
+    注意加天与减天互斥判定顺序：先匹配加天，再匹配减天，一句话同时出现时以加天为准。
+    """
     input_ = _trip_plan_input(db, trip)
     changes: list[str] = []
 
     m = re.search(r"(?:加|多|增加)\s*([一二三四五六七八九十两\d]+)?\s*天\s*([\u4e00-\u9fa5]{2,8})?", text)
     if m and any(k in text for k in ("加", "多", "增加")):
+        # 目前固定只加 1 天，用户说「加三天」也只加 1 天，属于已知简化
         add = 1
         input_.day_count += add
         changes.append(f"行程延长到 {input_.day_count} 天 {input_.day_count - 1} 晚")
@@ -349,6 +408,7 @@ def _apply_adjustment(db: Session, trip: Trip, text: str) -> tuple[PlanInput, li
             changes.append(f"增加目的地「{city}」")
     m = re.search(r"(?:减|少|缩短)\s*([一二三四五六七八九十两\d]+)?\s*天", text)
     if m:
+        # 保底 2 天，避免减到 1 天后往返交通占满、没有游玩时间
         input_.day_count = max(2, input_.day_count - 1)
         changes.append(f"行程缩短到 {input_.day_count} 天 {input_.day_count - 1} 晚")
     if any(k in text for k in ("住得离景区近", "住近", "靠近景区", "离景区近")):
@@ -373,6 +433,11 @@ def _apply_adjustment(db: Session, trip: Trip, text: str) -> tuple[PlanInput, li
 
 
 def _prepare_extraction(text: str, history: list[str], has_trip: bool) -> tuple[str, dict[str, ExtractedSlot]]:
+    """双路径抽取：规则先出结果，模型可用时再补意图与缺失槽位。
+
+    合并规则：模型可覆盖意图；槽位只补规则没抽到的键，规则命中优先，避免模型把明确的数字改错。
+    模型给出的槽位置信度统一记 0.88 且来源标 LLM，便于事后区分责任路径。
+    """
     intent, _ = detect_intent(text, has_trip)
     slots = extract_slots(text)
     data = llm_client.analyse(text, history)

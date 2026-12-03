@@ -1,3 +1,6 @@
+# 工具提供方实现：把数据库里的 POI/酒店/交通/天气/餐厅表读成纯字典，供网关与引擎使用。
+# 输入是 ToolRequest，输出 list/dict；本层不做业务裁剪与排序决策（排序偏好仅做粗筛），
+# 具体选哪家酒店、哪个班次由 itinerary/engine 决定，保证「取数」与「编排」职责分离。
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -7,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.models import Hotel, Poi, Restaurant, TransportOption, Weather
 from app.tools.base import ToolRequest
 
+# 与 intent 侧的出行方式文案对齐：用户说的是中文偏好，数据表存的是枚举码
 TRANSPORT_MODE_TYPE = {
     "飞机优先": "FLIGHT",
     "高铁优先": "HIGHSPEED",
@@ -17,6 +21,7 @@ TRANSPORT_MODE_TYPE = {
 
 
 def jsonable(value):
+    """把 Decimal/日期时间转成可 JSON 序列化的原语；其他类型原样返回。"""
     if isinstance(value, Decimal):
         return float(value)
     if isinstance(value, (datetime, date, time)):
@@ -25,6 +30,7 @@ def jsonable(value):
 
 
 def row_dict(row, fields: list[str]) -> dict:
+    """按白名单字段把 ORM 行转字典；白名单而非 __dict__，避免把内部列或敏感列透出到行程 JSON。"""
     return {f: jsonable(getattr(row, f)) for f in fields}
 
 
@@ -56,6 +62,7 @@ RESTAURANT_FIELDS = [
 
 
 def query_pois(db: Session, req: ToolRequest) -> list[dict]:
+    """按目的地城市取全部景点；不按日期过滤，开放时间由引擎排期时校验。"""
     rows = db.scalars(
         select(Poi).where(Poi.city.in_(req.dest_cities), Poi.deleted == 0)
     ).all()
@@ -63,6 +70,7 @@ def query_pois(db: Session, req: ToolRequest) -> list[dict]:
 
 
 def query_hotels(db: Session, req: ToolRequest) -> list[dict]:
+    """按目的地城市取酒店；房态是查询时点的快照，引擎只在 available_rooms>0 时优先选用。"""
     rows = db.scalars(
         select(Hotel).where(Hotel.city.in_(req.dest_cities), Hotel.deleted == 0)
     ).all()
@@ -70,12 +78,18 @@ def query_hotels(db: Session, req: ToolRequest) -> list[dict]:
 
 
 def query_transport(db: Session, req: ToolRequest) -> dict:
+    """按「出发地 → 各目的地 → 出发地」生成往返各段交通选项。
+
+    段号 leg_index 基于路线下标生成，与 engine._build_transport 的路线构造必须保持一致；
+    每段只保留 4 个选项，且偏好方式排在前、同方式内按价格升序，减少下游选择成本。
+    """
     legs: list[dict] = []
     route = [req.origin, *req.dest_cities, req.origin]
     preferred = TRANSPORT_MODE_TYPE.get(req.transport_mode or "", "")
     for i in range(len(route) - 1):
         dep, arr = route[i], route[i + 1]
         if dep == arr:
+            # 同城段直接跳过：既避免生成「大理 → 大理」的假行程，也保证与引擎跳过逻辑对称
             continue
         stmt = select(TransportOption).where(
             TransportOption.dep_city == dep,
@@ -91,6 +105,10 @@ def query_transport(db: Session, req: ToolRequest) -> dict:
 
 
 def query_weather(db: Session, req: ToolRequest) -> dict:
+    """按城市取行程日期区间内的逐日预报；区间为 [start_date, start_date+day_count-1]。
+
+    没有 start_date 时以今天为起点，因此「未来行程」在无日期时可能查不到预报，属于预期降级。
+    """
     start = req.start_date or date.today()
     end = start + timedelta(days=max(req.day_count, 1) - 1)
     by_city: dict[str, list[dict]] = {}
@@ -108,6 +126,7 @@ def query_weather(db: Session, req: ToolRequest) -> dict:
 
 
 def query_food(db: Session, req: ToolRequest) -> list[dict]:
+    """按目的地城市取餐厅；local_must_flag 供引擎在「想吃当地特色」时加权。"""
     rows = db.scalars(
         select(Restaurant).where(Restaurant.city.in_(req.dest_cities), Restaurant.deleted == 0)
     ).all()

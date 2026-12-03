@@ -1,4 +1,12 @@
-"""RBAC：角色、菜单、接口权限的读取与缓存。"""
+"""RBAC：角色、菜单、接口权限的读取与缓存。
+
+权限快照按用户缓存于 rbac:user:<user_id>，TTL 默认 300 秒；
+授权变更必须主动失效缓存，否则最长要等 TTL 才生效：
+  改用户角色 -> invalidate_user_authz
+  改角色绑定 -> invalidate_role_authz
+  改菜单/权限定义 -> invalidate_all_authz
+ADMIN 角色绕过所有显式授权，直接拥有全部权限与菜单。
+"""
 from fastapi import Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,6 +27,7 @@ USER_AUTHZ_PREFIX = "rbac:user:"
 
 
 def _role_codes(db: Session, user: User) -> list[str]:
+    """取用户有效角色编码；未建关联记录时回退到用户表上的单角色字段。"""
     codes = list(
         db.scalars(
             select(Role.role_code)
@@ -32,6 +41,7 @@ def _role_codes(db: Session, user: User) -> list[str]:
 
 
 def _permission_codes(db: Session, role_ids: list[int], is_admin: bool) -> list[str]:
+    """汇总角色对应的接口权限编码；ADMIN 直接返回全部有效权限。"""
     if is_admin:
         return sorted(
             set(
@@ -60,6 +70,7 @@ def _permission_codes(db: Session, role_ids: list[int], is_admin: bool) -> list[
 
 
 def _menu_tree(db: Session, role_ids: list[int], is_admin: bool) -> list[dict]:
+    """构建菜单树；父节点不在可见集合内时，子节点会被提升为根节点。"""
     if is_admin:
         rows = list(
             db.scalars(
@@ -104,6 +115,7 @@ def _menu_tree(db: Session, role_ids: list[int], is_admin: bool) -> list[dict]:
 
 
 def load_user_authz(db: Session, user: User) -> dict:
+    """取用户权限快照，优先读缓存；未命中则查库并回写缓存。"""
     cache_key = f"{USER_AUTHZ_PREFIX}{user.id}"
     cached = cache_get_json(cache_key)
     if cached:
@@ -127,10 +139,12 @@ def load_user_authz(db: Session, user: User) -> dict:
 
 
 def invalidate_user_authz(user_id: int) -> None:
+    """单个用户的角色变更后调用，下一次请求会重建快照。"""
     cache_delete(f"{USER_AUTHZ_PREFIX}{user_id}")
 
 
 def invalidate_role_authz(db: Session, role_id: int) -> None:
+    """角色绑定变更后，失效该角色下所有用户的快照。"""
     user_ids = list(db.scalars(select(UserRole.user_id).where(UserRole.role_id == role_id)))
     for user_id in set(user_ids):
         invalidate_user_authz(user_id)
@@ -142,6 +156,7 @@ def invalidate_all_authz() -> None:
 
 
 def has_permission(db: Session, user: User, code: str) -> bool:
+    """判断用户是否具备某接口权限，ADMIN 恒为真。"""
     authz = load_user_authz(db, user)
     return authz.get("is_admin") or code in authz.get("permissions", [])
 
@@ -152,6 +167,7 @@ def require_permission(code: str):
     def dependency(
         current: User = Depends(get_current_user), db: Session = Depends(get_db)
     ) -> User:
+        """缺少权限码时抛 403，错误信息带上所需权限便于排查。"""
         if not has_permission(db, current, code):
             raise ForbiddenError(f"缺少接口权限：{code}")
         return current

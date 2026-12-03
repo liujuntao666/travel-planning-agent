@@ -1,3 +1,8 @@
+"""用户接口：OpenID 免密登录、用户详情、创建会话。
+
+这是演示用的轻量登录通道，与 /auth 的密码登录并存；除登录外都要求 Bearer 令牌，
+并通过 ensure_owner 保证普通用户只能读取自己的数据。
+"""
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -20,8 +25,12 @@ router = APIRouter(tags=["users"])
 
 @router.post("/users/login")
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> dict:
-    """演示用 OpenID 免密登录：保留多登录方式，同时接入 Redis 会话与限流。"""
+    """演示用 OpenID 免密登录：保留多登录方式，同时接入 Redis 会话与限流。
+
+    不校验密码，安全性完全依赖调用方对 open_id 的信任，仅适合演示/内网。
+    """
     ip = request.client.host if request.client else "unknown"
+    # 与密码登录共用同一套 IP 限流 key，防止两条通道互相绕过
     enforce(
         f"login:ip:{ip}",
         settings.login_rate_limit,
@@ -69,6 +78,7 @@ def user_detail(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict:
+    """用户详情：普通用户只能看自己，管理员可看任意用户；附带最近 20 条会话。"""
     ensure_owner(current, user_id)
     user = db.scalar(select(User).where(User.id == user_id, User.deleted == 0))
     if not user:
@@ -96,6 +106,8 @@ def create_conversation(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict:
+    """创建会话：普通用户只能为自己建，管理员可代任意用户建；成功后记行为事件。"""
+    # 局部导入避免模块级循环依赖（dialog 又会引用本模块相关的模型/服务）
     from app.agent_core.dialog import create_conversation as _create
 
     if current.role != "ADMIN" and payload.user_id != current.id:

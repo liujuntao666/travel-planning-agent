@@ -3,6 +3,8 @@
 对应《实时聊天系统技术与实现》中的关键机制：
 握手鉴权、心跳保活、指数退避重连、ACK 与 clientId 去重、会话级 seq、
 断线后按 lastSeq 增量同步、在线状态 TTL。
+连接注册表与消息扇出都在进程内完成，因此只能单 worker 部署；
+多实例需换 Redis Pub/Sub 或消息队列，这一点在下面的 CONNECTIONS 处再说明。
 """
 import asyncio
 import json
@@ -24,17 +26,20 @@ from app.models import ChatMessage, ChatThread, User
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
+# 在线状态 TTL：客户端约每 30s 心跳续期，超过 90s 没续期即视为僵尸连接自动过期
 ONLINE_TTL_S = 90
 GATEWAY_ID = "local"
 # user_id -> 该用户当前所有连接（多端并存）
+# 注意：这是进程内字典，多 worker 之间不共享，扇出也只覆盖本进程内的连接
 CONNECTIONS: dict[int, set[WebSocket]] = {}
 # thread_id -> 订阅该会话的连接（用户端 + 顾问端）
 THREAD_SUBS: dict[int, set[WebSocket]] = {}
 
-MAX_CONTENT = 2000
+MAX_CONTENT = 2000  # 单条消息上限，与 ChatIn 的 2000 保持一致
 
 
 class ReadIn(BaseModel):
+    # 已读游标：把 seq <= 该值的对端消息标记为已读
     seq: int = Field(ge=0)
 
 
@@ -56,6 +61,8 @@ def _msg_dict(message: ChatMessage) -> dict:
 
 
 def _get_or_create_thread(db: Session, user: User) -> ChatThread:
+    # 设计前提是「每个用户只有一个会话」；并发首次调用可能各建一条，靠查询复用降低概率，
+    # 真正的唯一性需要数据库唯一约束兜底，这里不额外处理
     thread = db.scalar(
         select(ChatThread).where(ChatThread.user_id == user.id, ChatThread.deleted == 0)
     )
@@ -69,6 +76,7 @@ def _get_or_create_thread(db: Session, user: User) -> ChatThread:
 
 
 def _get_thread_for(db: Session, user: User, thread_id: int) -> ChatThread:
+    # 顾问端（ADMIN）可访问任意会话；普通用户只能访问自己的，越权直接 403
     thread = db.scalar(
         select(ChatThread).where(ChatThread.id == thread_id, ChatThread.deleted == 0)
     )
@@ -80,6 +88,7 @@ def _get_thread_for(db: Session, user: User, thread_id: int) -> ChatThread:
 
 
 def _unread_count(db: Session, thread: ChatThread) -> int:
+    # 未读数只统计「对方发来的、未读的」消息：用户视角是顾问消息，顾问视角则相反
     return (
         db.scalar(
             select(func.count(ChatMessage.id)).where(
@@ -98,6 +107,7 @@ def my_thread(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict:
+    """获取（必要时创建）当前用户的唯一聊天会话，并返回未读数与最后 seq。"""
     thread = _get_or_create_thread(db, current)
     return {
         "thread_id": thread.id,
@@ -117,6 +127,7 @@ def list_messages(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict:
+    """按 seq 增量拉取历史消息：after_seq 之前的已读过，limit 上限 500 防止一次拉爆。"""
     thread = _get_thread_for(db, current, thread_id)
     rows = db.scalars(
         select(ChatMessage)
@@ -132,6 +143,7 @@ def list_messages(
     return {
         "items": items,
         "last_seq": items[-1]["seq"] if items else after_seq,
+        # 取满 limit 就认为可能还有更多，属于保守判断，可能多一次空请求
         "has_more": len(items) == limit,
         "thread_last_seq": thread.last_seq,
     }
@@ -144,6 +156,7 @@ def mark_read(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict:
+    """HTTP 已读：把 seq <= 游标的对端消息置为已读，只动对方发的、未读的记录。"""
     thread = _get_thread_for(db, current, thread_id)
     rows = db.scalars(
         select(ChatMessage).where(
@@ -160,9 +173,11 @@ def mark_read(
 
 
 def _next_seq(thread_id: int, db: Session) -> int:
+    # 用 Redis INCR 做会话级发号，保证同一会话内 seq 单调递增；DB 不负责发号
     client = get_redis()
     key = f"chat:seq:{thread_id}"
     seq = int(client.incr(key))
+    # 首次发号（Redis 刚被清空/重启）时用 DB 最大值回填，避免 seq 从 1 重新开始造成乱序
     if seq == 1:
         db_max = (
             db.scalar(select(func.max(ChatMessage.seq)).where(ChatMessage.thread_id == thread_id))
@@ -175,6 +190,7 @@ def _next_seq(thread_id: int, db: Session) -> int:
 
 
 def _load_user(token: str) -> User | None:
+    # WebSocket 握手鉴权：JWT 有效性 + Redis 会话存在 + 用户未删除/未禁用，任一不满足即拒绝
     try:
         payload = decode_token(token)
     except UnauthorizedError:
@@ -188,6 +204,7 @@ def _load_user(token: str) -> User | None:
         )
         if not user or (user.status or 1) != 1:
             return None
+        # 提前脱离 session，避免后续在别的 session 里访问过期对象
         db.expunge(user)
         return user
 
@@ -197,10 +214,12 @@ def _online_key(user_id: int) -> str:
 
 
 def _register_online(user_id: int) -> None:
+    # 每次心跳都续期 TTL；进程崩溃后 key 会自然过期，不会留下永久在线的僵尸状态
     get_redis().set(_online_key(user_id), f"{GATEWAY_ID}|web", ex=ONLINE_TTL_S)
 
 
 def _unregister_online(user_id: int) -> None:
+    # 多端场景：还有别的连接在线就不删 key；只删本网关写入的值，避免误删其他实例状态
     if CONNECTIONS.get(user_id):
         return
     client = get_redis()
@@ -209,6 +228,7 @@ def _unregister_online(user_id: int) -> None:
 
 
 async def _broadcast(thread_id: int, payload: dict, exclude: WebSocket | None = None) -> None:
+    # 进程内扇出：遍历订阅该会话的连接逐个推送，发送失败的连接就地清理，属于尽力而为
     dead: list[WebSocket] = []
     for ws in list(THREAD_SUBS.get(thread_id, ())):
         if ws is exclude:
@@ -234,6 +254,7 @@ DEFAULT_REPLY = "收到，我先记下你的需求。你可以补充出发地、
 
 
 def _advisor_reply(text: str) -> str:
+    # 演示用关键词匹配，命中第一条即返回，不命中给通用兜底话术
     for keyword, reply in ADVISOR_REPLIES:
         if keyword in text:
             return reply
@@ -241,6 +262,7 @@ def _advisor_reply(text: str) -> str:
 
 
 async def _auto_reply(thread_id: int, user_text: str) -> None:
+    # 模拟顾问正在输入；延迟期间不占用主链路，由 create_task 在后台跑
     await asyncio.sleep(1.2)
     with SessionLocal() as db:
         thread = db.get(ChatThread, thread_id)
@@ -274,6 +296,7 @@ async def _handle_send(ws: WebSocket, user: User, thread_id: int, payload: dict)
         return
 
     with SessionLocal() as db:
+        # 幂等第一道：同一 client_id 已落库就直接回放 ack，不重复插入
         if client_id:
             existing = db.scalar(
                 select(ChatMessage).where(ChatMessage.client_id == client_id)
@@ -305,6 +328,8 @@ async def _handle_send(ws: WebSocket, user: User, thread_id: int, payload: dict)
         try:
             db.commit()
         except IntegrityError:
+            # 幂等第二道：并发下两个相同 client_id 同时提交，唯一约束会让后者失败，
+            # 此时回滚并回放已存在的那条，保证客户端只看到一条消息
             db.rollback()
             existing = (
                 db.scalar(select(ChatMessage).where(ChatMessage.client_id == client_id))
@@ -325,15 +350,18 @@ async def _handle_send(ws: WebSocket, user: User, thread_id: int, payload: dict)
         db.refresh(message)
         data = _msg_dict(message)
 
+    # 先落库再 ACK：客户端收到 ack 时消息一定已持久化，可安全清除本地待发队列
     await ws.send_json(
         {"type": "ack", "client_id": client_id, "id": data["id"], "seq": data["seq"]}
     )
     await _broadcast(thread_id, {"type": "message", "message": data}, exclude=ws)
     if user.role != "ADMIN":
+        # 自动回复放后台任务，避免阻塞当前连接的收发；代价是进程重启会丢掉未完成的任务
         asyncio.create_task(_auto_reply(thread_id, content))
 
 
 async def _handle_sync(ws: WebSocket, thread_id: int, after_seq: int) -> None:
+    # 断线重连后按 last_seq 增量补拉，单次最多 500 条，更多的让客户端再发一次 sync
     with SessionLocal() as db:
         rows = db.scalars(
             select(ChatMessage)
@@ -356,6 +384,7 @@ async def _handle_sync(ws: WebSocket, thread_id: int, after_seq: int) -> None:
 
 
 async def _handle_read(ws: WebSocket, user: User, thread_id: int, seq: int) -> None:
+    # WS 版已读：与 HTTP 版语义一致，额外把已读事件广播给同会话的对方
     with SessionLocal() as db:
         rows = db.scalars(
             select(ChatMessage).where(
@@ -377,6 +406,8 @@ async def chat_socket(
     token: str | None = Query(None),
     thread_id: int | None = Query(None),
 ) -> None:
+    """聊天长连接：握手先鉴权再 accept，按 role 决定订阅哪个会话，循环处理 ping/send/sync/read。"""
+    # 鉴权必须在 accept 之前：令牌无效时直接以 4401 关闭，不建立可收发消息的连接
     user = _load_user(token or "")
     if not user:
         await websocket.close(code=4401)
@@ -384,6 +415,7 @@ async def chat_socket(
 
     with SessionLocal() as db:
         if user.role == "ADMIN":
+            # 顾问端不自动建会话，必须显式指定要接入的用户会话，否则 4404
             if not thread_id:
                 await websocket.close(code=4404)
                 return
@@ -398,6 +430,7 @@ async def chat_socket(
     THREAD_SUBS.setdefault(active_thread_id, set()).add(websocket)
     _register_online(user.id)
 
+    # ready 帧告诉客户端会话 id、当前最大 seq 与心跳间隔，客户端据此决定是否先 sync
     await websocket.send_json(
         {
             "type": "ready",
@@ -415,10 +448,10 @@ async def chat_socket(
             try:
                 payload = json.loads(raw)
             except json.JSONDecodeError:
-                continue
+                continue  # 非法 JSON 直接丢弃，不打断连接
             kind = payload.get("type")
             if kind == "ping":
-                _register_online(user.id)
+                _register_online(user.id)  # 心跳即续期在线 TTL
                 await websocket.send_json({"type": "pong"})
             elif kind == "send":
                 await _handle_send(websocket, user, active_thread_id, payload)
@@ -429,6 +462,7 @@ async def chat_socket(
     except WebSocketDisconnect:
         pass
     finally:
+        # 连接断开时把自己从两张表里摘掉，只有最后一个连接消失才清在线状态
         CONNECTIONS.get(user.id, set()).discard(websocket)
         THREAD_SUBS.get(active_thread_id, set()).discard(websocket)
         if not CONNECTIONS.get(user.id):
