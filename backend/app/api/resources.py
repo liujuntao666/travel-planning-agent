@@ -216,7 +216,6 @@ def tips(
          "category": r.category, "content": r.content, "tags": r.tags, "source": r.source}
         for r in page["items"]
     ]
-    cache_set_json(cache_key, page, CACHE_TTL_S)
     return page
 
 

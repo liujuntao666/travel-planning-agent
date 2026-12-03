@@ -241,13 +241,17 @@ def exports(
     trip_id: int,
     format: str | None = Query(None, max_length=16),
     status: int | None = Query(None, ge=1, le=3),
+    include_expired: bool = Query(False),
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict:
-    """导出记录列表：按格式与状态（1 成功/2 失败/3 处理中）过滤，默认按 id 倒序。"""
+    """导出记录列表：默认只返回有效记录（文件仍存在），include_expired=True 时可见已过期项。"""
     trip = get_owned_trip(db, trip_id, current)
     stmt = select(TripExport).where(TripExport.trip_id == trip.id, TripExport.deleted == 0)
+    if not include_expired:
+        # 默认过滤已过期记录，避免用户点开死链；显式 include_expired=True 时展示全部历史
+        stmt = stmt.where(TripExport.expired_flag == 0)
     if format:
         stmt = stmt.where(TripExport.format == format)
     if status:
@@ -270,6 +274,7 @@ def exports(
             "degrade_notice_count": r.degrade_notice_count,
             "status": r.status,
             "fail_reason": r.fail_reason,
+            "expired": bool(r.expired_flag),
             "created_at": r.created_at.isoformat() if r.created_at else None,
         }
         for r in page["items"]

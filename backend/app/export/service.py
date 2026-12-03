@@ -320,8 +320,11 @@ def generate_export(db: Session, trip: Trip, fmt: str) -> TripExport:
                 encoding="utf-8",
             )
             pages = 1
-        # 指向静态挂载路径，生产由 Caddy 直读共享卷，不经后端
-        record.file_url = f"{settings.static_mount}/{path.name}"
+        # 优先走 CDN（源站回源或 OSS 源站都可），未配置时回退到同源 static_mount
+        if getattr(settings, "export_cdn_url", ""):
+            record.file_url = f"{settings.export_cdn_url.rstrip('/')}/{path.name}"
+        else:
+            record.file_url = f"{settings.static_mount}/{path.name}"
         record.file_size = path.stat().st_size
         record.page_count = pages
         record.status = 2
@@ -336,12 +339,16 @@ def generate_export(db: Session, trip: Trip, fmt: str) -> TripExport:
     return record
 
 
-def list_exports(db: Session, trip: Trip) -> list[dict]:
-    """列出某行程的导出记录，按 id 倒序；format_label 用中文展示名，缺失时回退原始格式码。"""
-    rows = db.scalars(
-        select(TripExport).where(TripExport.trip_id == trip.id, TripExport.deleted == 0)
-        .order_by(TripExport.id.desc())
-    ).all()
+def list_exports(db: Session, trip: Trip, include_expired: bool = False) -> list[dict]:
+    """列出某行程的导出记录，按 id 倒序。
+
+    默认只返回有效记录（文件未被清理），include_expired=True 时展示全部历史；
+    expired 字段供前端区分「文件仍可下载」与「文件已过期」。
+    """
+    stmt = select(TripExport).where(TripExport.trip_id == trip.id, TripExport.deleted == 0)
+    if not include_expired:
+        stmt = stmt.where(TripExport.expired_flag == 0)
+    rows = db.scalars(stmt.order_by(TripExport.id.desc())).all()
     return [
         {
             "id": r.id,
@@ -354,6 +361,7 @@ def list_exports(db: Session, trip: Trip) -> list[dict]:
             "degrade_notice_count": r.degrade_notice_count,
             "status": r.status,
             "fail_reason": r.fail_reason,
+            "expired": bool(r.expired_flag),
             "created_at": r.created_at.isoformat() if r.created_at else None,
         }
         for r in rows

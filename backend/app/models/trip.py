@@ -171,3 +171,5 @@ class TripExport(Base, PKMixin, AuditMixin):
     degrade_notice_count: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")
     status: Mapped[int | None] = mapped_column(Integer, default=1, server_default="1")
     fail_reason: Mapped[str | None] = mapped_column(String(255))
+    # 文件过期清理标记：由 scheduler 清理过期导出文件后置 1，列表接口默认过滤
+    expired_flag: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")

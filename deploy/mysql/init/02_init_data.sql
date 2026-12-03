@@ -59,7 +59,7 @@ INSERT INTO `t_travel_tips` (`tips_code`, `title`, `city`, `category`, `content`
 
 -- 演示：游客用户
 INSERT INTO `t_user` (`id`, `open_id`, `nickname`, `avatar_url`, `phone`, `gender`, `source`, `status`, `last_login_at`) VALUES
-  (1, 'wx_openid_demo_0001', '小旅', 'https://cdn.example.com/avatar/0001.png', '13800000001', 1, 'MINI', 1, '2026-10-15 09:00:00');
+  (1, 'wx_openid_demo_0001', '小旅', '/static/avatar/0001.png', '13800000001', 1, 'MINI', 1, '2026-10-15 09:00:00');
 
 -- 演示：会话（承载多轮上下文）
 INSERT INTO `t_conversation` (`id`, `user_id`, `title`, `last_intent`, `status`, `current_trip_id`, `message_count`, `last_message_at`) VALUES
@@ -127,7 +127,7 @@ INSERT INTO `t_trip_transport` (`id`, `trip_version_id`, `leg_index`, `transport
 
 -- 演示：行程单导出记录（导出与版本一一对应）
 INSERT INTO `t_trip_export` (`id`, `export_no`, `trip_id`, `trip_version_id`, `format`, `file_url`, `file_size`, `page_count`, `degrade_notice_count`, `status`, `fail_reason`) VALUES
-  (1, 'EXP202610150001', 1, 1, 'PDF', 'https://cdn.example.com/export/EXP202610150001.pdf', 524288, 6, 0, 2, NULL);
+  (1, 'EXP202610150001', 1, 1, 'PDF', '/static/EXP202610150001.pdf', 524288, 6, 0, 2, NULL);
 
 -- 演示：景点实时信息（含 query_time 时间戳，NFR-03）
 INSERT INTO `t_poi` (`id`, `poi_code`, `name`, `city`, `address`, `longitude`, `latitude`, `category`, `ticket_price`, `open_time_desc`, `open_time_start`, `open_time_end`, `booking_required`, `booking_channel`, `booking_advance_days`, `suggest_duration_min`, `queue_minutes`, `sunrise_time`, `sunset_time`, `rating`, `data_source`, `query_time`, `degrade_flag`) VALUES
