@@ -1,11 +1,25 @@
-"""日志初始化：只配置一次根 logger，输出到 stdout 交给容器采集。
+"""日志初始化：只配置一次根 logger，同时输出到 stdout 与滚动文件。
 
 用模块级标志位防重复挂载 handler，否则 reload/多次导入会出现重复日志行。
 """
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+from app.common.config import settings
 
 _CONFIGURED = False
+
+
+class _TraceIdFormatter(logging.Formatter):
+    """在既有字段末尾补充 trace_id，非请求上下文统一显示为 '-'。"""
+    def format(self, record: logging.LogRecord) -> str:
+        # 延迟导入避免 request_log 获取 logger 时与日志初始化循环依赖
+        from app.common.request_log import get_trace_id
+
+        record.trace_id = get_trace_id() or "-"
+        return super().format(record)
 
 
 def setup_logging() -> None:
@@ -13,13 +27,27 @@ def setup_logging() -> None:
     global _CONFIGURED
     if _CONFIGURED:
         return
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(
-        logging.Formatter("%(asctime)s %(levelname)s %(name)s - %(message)s")
+
+    formatter = _TraceIdFormatter(
+        "%(asctime)s %(levelname)s %(name)s - %(message)s trace_id=%(trace_id)s"
     )
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setFormatter(formatter)
+
+    log_dir = Path(getattr(settings, "log_dir", Path("var/logs")))
+    log_dir.mkdir(parents=True, exist_ok=True)
+    file_handler = RotatingFileHandler(
+        log_dir / "app.log",
+        maxBytes=int(getattr(settings, "log_max_bytes", 5 * 1024 * 1024)),
+        backupCount=int(getattr(settings, "log_backup_count", 5)),
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(formatter)
+
     root = logging.getLogger()
     root.setLevel(logging.INFO)
-    root.addHandler(handler)
+    root.addHandler(console_handler)
+    root.addHandler(file_handler)
     _CONFIGURED = True
 
 

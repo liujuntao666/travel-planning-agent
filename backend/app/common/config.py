@@ -83,7 +83,30 @@ class Settings(BaseSettings):
 
     # 导出
     export_dir: Path = BASE_DIR / "var" / "exports"
+    # 导出文件对外 URL 前缀：为空时同源 /static 由 Caddy 直读共享卷；
+    # 填 CDN 域名（如 https://cdn.example.com/traveler-static）后，
+    # 生成 file_url 会直接指向 CDN，源站带宽压力更低，导出产物可跨节点访问
     static_mount: str = "/static"
+    export_cdn_url: str = ""
+
+    # 日志：控制台 + 滚动文件，trace_id 由请求中间件写入上下文
+    log_dir: Path = BASE_DIR / "var" / "logs"
+    log_file_max_bytes: int = 5 * 1024 * 1024
+    log_backup_count: int = 5
+
+    # 定时任务：进程内 APScheduler；多实例部署时只能在一个实例开启，否则任务会重复执行
+    scheduler_enabled: bool = True
+    tag_refresh_cron: str = "0 3 * * *"
+    export_cleanup_cron: str = "30 3 * * *"
+    export_retention_days: int = 7
+
+    # 事件流：行为事件双写，DB 仍是事实存储，流只驱动异步标签等派生计算
+    # kafka_bootstrap_servers 为空时退化到 Redis Stream；两者都不可用则跳过派生计算
+    kafka_bootstrap_servers: str = ""
+    kafka_topic_events: str = "travel_user_events"
+    event_stream_key: str = "stream:user_events"
+    event_consumer_group: str = "tag-workers"
+    event_pipeline_enabled: bool = True
 
     model_config = SettingsConfigDict(
         env_file=(".env", "../deploy/.env"),

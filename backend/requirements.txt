@@ -8,3 +8,6 @@ cryptography>=42
 httpx>=0.27,<1.0
 reportlab>=4.2,<5.0
 pillow>=10.4,<12.0
+apscheduler>=3.10,<4
+# 可选：仅在配置 KAFKA_BOOTSTRAP_SERVERS 后用于事件流发布/消费，未配置时退化为 Redis Stream
+kafka-python>=2.0,<3

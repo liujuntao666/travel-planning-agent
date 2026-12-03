@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app.common.event_stream import publish_event
 from app.models import TagDict, Trip, TripExport, UserEvent, UserTag
 
 # 事件保留期：超期只保留聚合结果，原始行为明细删除
@@ -37,6 +38,16 @@ def record_event(
             target_type=target_type,
             target_id=target_id,
         )
+    )
+    # 双写：DB 负责事件事实与审计，流负责异步派生标签；发布失败不影响主流程。
+    publish_event(
+        {
+            "user_id": user_id,
+            "event_type": event_type,
+            "target_type": target_type,
+            "target_id": target_id,
+            "created_at": datetime.now().timestamp(),
+        }
     )
 
 

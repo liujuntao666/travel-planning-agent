@@ -19,9 +19,12 @@ from app.common.auth_middleware import AuthMiddleware
 from app.common.config import settings
 from app.common.db import engine, init_db
 from app.common.errors import AppError, app_error_handler, http_error_handler
+from app.common.event_consumer import start_consumer, stop_consumer
 from app.common.idempotency import IdempotencyMiddleware
 from app.common.logging import setup_logging
 from app.common.redis_client import redis_backend
+from app.common.request_log import RequestLogMiddleware
+from app.common.scheduler import shutdown_scheduler, start_scheduler
 from app.common.seed import seed_rbac
 
 
@@ -32,7 +35,14 @@ async def lifespan(_: FastAPI):
     settings.export_dir.mkdir(parents=True, exist_ok=True)  # 静态目录须在 mount 之前存在
     init_db()
     seed_rbac()  # 只补齐缺失记录，不覆盖线上已调整的权限配置
-    yield
+    start_scheduler()  # 每日标签刷新与过期导出清理；多实例时只在一个实例开启
+    if settings.event_pipeline_enabled:
+        await start_consumer()  # 无 Kafka/Redis Stream 时内部自动跳过，不影响主流程
+    try:
+        yield
+    finally:
+        await stop_consumer()
+        shutdown_scheduler()
 
 
 app = FastAPI(
@@ -46,6 +56,8 @@ app = FastAPI(
 app.add_middleware(IdempotencyMiddleware)
 # 注册顺序决定执行顺序：后注册的在外层，CORS 必须最外层以覆盖 401 响应
 app.add_middleware(AuthMiddleware)
+# 位于鉴权外层：401/403 也能记录到访问日志，并给响应打上 X-Trace-Id
+app.add_middleware(RequestLogMiddleware)
 # 最外层：401/403 等中间件直接返回的响应也要带上跨域头，否则前端拿不到错误详情
 app.add_middleware(
     CORSMiddleware,
