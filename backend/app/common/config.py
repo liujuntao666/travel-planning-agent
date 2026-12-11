@@ -66,6 +66,18 @@ class Settings(BaseSettings):
     register_rate_window_s: int = 3600
     password_iterations: int = 200_000  # PBKDF2 迭代次数，已写入哈希串，改大不影响旧密码校验
     password_reset_ttl_s: int = 600
+    password_reset_max_attempts: int = 5  # 单次验证码允许输错的次数，超过即作废
+    # 仅联调/自动化测试：找回密码响应附带验证码明文；生产必须保持 false
+    password_reset_debug: bool = False
+
+    # 找回密码邮件：未配置 SMTP 时验证码只写开发日志，不会返回给调用方
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_ssl: bool = True  # 465 端口用 SSL；587 端口改 false 走 STARTTLS
+    smtp_timeout_s: float = 8.0
 
     # 初始化账号（首次启动自动创建，生产环境请立即修改密码）
     seed_rbac: bool = True
@@ -99,6 +111,10 @@ class Settings(BaseSettings):
     tag_refresh_cron: str = "0 3 * * *"
     export_cleanup_cron: str = "30 3 * * *"
     export_retention_days: int = 7
+    # 出行提醒：每天扫描 N 天后出发的行程并发送邮件，smtp 未配置时自动跳过
+    trip_reminder_enabled: bool = True
+    trip_reminder_days: int = 1
+    trip_reminder_cron: str = "0 9 * * *"
 
     # 事件流：行为事件双写，DB 仍是事实存储，流只驱动异步标签等派生计算
     # kafka_bootstrap_servers 为空时退化到 Redis Stream；两者都不可用则跳过派生计算

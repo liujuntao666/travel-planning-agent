@@ -63,9 +63,15 @@ class ForgotPasswordIn(CaptchaMixin):
 
 
 class ResetPasswordIn(BaseModel):
-    # reset_token 是明文凭证，服务端只存摘要；长度下限 16 防止明显伪造
-    reset_token: str = Field(min_length=16, max_length=128)
+    # 验证码与账号一起提交：验证码只对发起找回的账号有效，避免拿到码也无法改他人密码
+    account: str = Field(min_length=1, max_length=128, description="用户名或邮箱")
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$", description="6 位数字验证码")
     new_password: str = Field(min_length=8, max_length=64)
+
+    @field_validator("account")
+    @classmethod
+    def strip_account(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("new_password")
     @classmethod

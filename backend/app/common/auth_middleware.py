@@ -38,6 +38,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         if path in WHITELIST:
             return await call_next(request)
+        # 公开分享页按令牌访问，整段前缀免登录；令牌本身即访问凭证
+        if path.startswith(f"{settings.api_prefix}/public/"):
+            return await call_next(request)
 
         authorization = request.headers.get("Authorization", "")
         if not authorization.startswith("Bearer "):

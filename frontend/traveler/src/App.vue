@@ -2,7 +2,11 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import ChatPanel from './components/ChatPanel.vue'
 import ChatWidget from './components/ChatWidget.vue'
+import ExplorePanel from './components/ExplorePanel.vue'
 import ProfilePanel from './components/ProfilePanel.vue'
+import SharedTripView from './components/SharedTripView.vue'
+import TipsPanel from './components/TipsPanel.vue'
+import TripListPanel from './components/TripListPanel.vue'
 import TripPanel from './components/TripPanel.vue'
 import {
   api,
@@ -22,6 +26,7 @@ import type {
   SlotInfo,
   ToolCallInfo,
   Trip,
+  TripSummary,
   User,
   VersionCompare,
   VersionInfo,
@@ -30,6 +35,8 @@ import { formatDateTime } from './utils/format'
 
 const STORAGE_KEY = 'traveler.open_id'
 const NICKNAME_KEY = 'traveler.nickname'
+// 公开分享链接形如 /?share=xxx，命中后直接渲染只读页，不进入登录与对话流程
+const sharedToken = new URLSearchParams(window.location.search).get('share') || ''
 
 const booting = ref(true)
 const loggingIn = ref(false)
@@ -42,7 +49,9 @@ const captcha = ref<CaptchaResult | null>(null)
 const captchaLoading = ref(false)
 const loginForm = reactive({ username: 'traveler', password: '', code: '' })
 const registerForm = reactive({ username: '', password: '', nickname: '', email: '', phone: '', code: '' })
-const forgotForm = reactive({ account: '', code: '', resetToken: '', newPassword: '' })
+// 找回密码分两步：先取图形验证码换邮箱验证码，再凭验证码设置新密码
+const forgotForm = reactive({ account: '', code: '', verifyCode: '', newPassword: '', stage: 'request' as 'request' | 'confirm' })
+const forgotDebugCode = ref('')
 
 const user = ref<User | null>(null)
 const profileOpen = ref(false)
@@ -70,6 +79,16 @@ function handleProfileLogout() {
 
 const conversations = ref<ConversationSummary[]>([])
 const activeId = ref<number | null>(null)
+const tripListOpen = ref(false)
+const tipsOpen = ref(false)
+const exploreOpen = ref(false)
+const trips = ref<TripSummary[]>([])
+const tripsLoading = ref(false)
+const convPage = ref(1)
+const convTotal = ref(0)
+const convPageSize = 20
+const loadingMore = ref(false)
+const hasMoreConversations = computed(() => conversations.value.length < convTotal.value)
 
 const messages = ref<Message[]>([])
 const slots = ref<Record<string, SlotInfo>>({})
@@ -89,9 +108,14 @@ const toolCalls = ref<ToolCallInfo[]>([])
 const degraded = ref<string[]>([])
 
 const loggedIn = computed(() => Boolean(user.value))
-const conversationTitle = computed(
-  () => conversations.value.find((item) => item.id === activeId.value)?.title || '新的旅行规划',
-)
+const conversationTitle = computed(() => {
+  if (activeId.value) {
+    return conversations.value.find((item) => item.id === activeId.value)?.title || '新的旅行规划'
+  }
+  // 独立行程（会话已删除或原始会话不可用）直接用行程标题
+  if (trip.value) return trip.value.trip?.title || trip.value.trip?.dest_cities || '我的行程'
+  return '新的旅行规划'
+})
 
 const intentLabels: Record<string, string> = {
   NEW_PLAN: '新行程',
@@ -131,7 +155,12 @@ async function refreshCaptcha() {
 
 function switchTab(tab: AuthTab) {
   authTab.value = tab
-  forgotForm.resetToken = ''
+  if (tab === 'forgot') {
+    forgotForm.stage = 'request'
+    forgotForm.verifyCode = ''
+    forgotForm.newPassword = ''
+    forgotDebugCode.value = ''
+  }
   if (!captcha.value) void refreshCaptcha()
 }
 
@@ -213,12 +242,11 @@ async function submitForgot() {
       cap.captcha_id,
       forgotForm.code.trim(),
     )
-    if (result.reset_token) {
-      forgotForm.resetToken = result.reset_token
-      showToast('验证通过，请设置新密码')
-    } else {
-      showToast(result.message)
-    }
+    // 无论账号是否存在都进入下一步，避免通过界面差异探测账号
+    forgotForm.stage = 'confirm'
+    forgotForm.code = ''
+    forgotDebugCode.value = result.debug_code || ''
+    showToast(result.message)
   } catch (err) {
     showToast(err instanceof Error ? err.message : '找回密码失败')
     forgotForm.code = ''
@@ -229,17 +257,27 @@ async function submitForgot() {
 }
 
 async function submitReset() {
+  if (!/^\d{6}$/.test(forgotForm.verifyCode.trim())) {
+    showToast('请输入 6 位数字验证码')
+    return
+  }
   if (!forgotForm.newPassword) {
     showToast('请输入新密码')
     return
   }
   loggingIn.value = true
   try {
-    const result = await api.resetPassword(forgotForm.resetToken, forgotForm.newPassword)
+    const result = await api.resetPassword(
+      forgotForm.account.trim(),
+      forgotForm.verifyCode.trim(),
+      forgotForm.newPassword,
+    )
     showToast(result.message)
-    forgotForm.resetToken = ''
+    forgotForm.stage = 'request'
+    forgotForm.verifyCode = ''
     forgotForm.newPassword = ''
     forgotForm.code = ''
+    forgotDebugCode.value = ''
     authTab.value = 'login'
     loginForm.password = ''
     await refreshCaptcha()
@@ -293,14 +331,34 @@ async function logout() {
   compareResult.value = null
   errorMsg.value = ''
   profileOpen.value = false
+  tripListOpen.value = false
+  tipsOpen.value = false
+  exploreOpen.value = false
+  trips.value = []
+  convPage.value = 1
+  convTotal.value = 0
 }
 
-async function loadConversations() {
+async function loadConversations(reset = true) {
   if (!user.value) return
   try {
-    conversations.value = await api.listConversations(user.value.id)
+    const pageNo = reset ? 1 : convPage.value + 1
+    const data = await api.listConversations(user.value.id, pageNo, convPageSize)
+    convPage.value = data.page
+    convTotal.value = data.total
+    conversations.value = reset ? data.items : [...conversations.value, ...data.items]
   } catch (err) {
     showToast(err instanceof Error ? err.message : '会话列表加载失败')
+  }
+}
+
+async function loadMoreConversations() {
+  if (loadingMore.value || !hasMoreConversations.value) return
+  loadingMore.value = true
+  try {
+    await loadConversations(false)
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -339,6 +397,7 @@ async function confirmDelete() {
     await api.deleteConversation(target.id)
     pendingDelete.value = null
     conversations.value = conversations.value.filter((item) => item.id !== target.id)
+    convTotal.value = Math.max(0, convTotal.value - 1)
     if (activeId.value === target.id) {
       activeId.value = null
       messages.value = []
@@ -351,7 +410,7 @@ async function confirmDelete() {
       errorMsg.value = ''
       if (conversations.value.length) await openConversation(conversations.value[0].id)
     }
-    showToast('规划已删除')
+    showToast('对话已删除，行程已保留在「我的行程」')
   } catch (err) {
     showToast(err instanceof Error ? err.message : '删除失败')
   } finally {
@@ -398,6 +457,114 @@ async function loadTripAux(tripId: number) {
   }
 }
 
+async function openTripList() {
+  if (!user.value || streaming.value) return
+  tripListOpen.value = true
+  await loadTrips()
+}
+
+async function loadTrips() {
+  tripsLoading.value = true
+  try {
+    trips.value = await api.listTrips()
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '行程列表加载失败')
+  } finally {
+    tripsLoading.value = false
+  }
+}
+
+function closeTripList() {
+  tripListOpen.value = false
+}
+
+function openTips() {
+  if (streaming.value) return
+  tipsOpen.value = true
+}
+
+function openExplore() {
+  if (streaming.value) return
+  exploreOpen.value = true
+}
+
+async function shareTrip() {
+  if (!trip.value || busy.value) return
+  try {
+    const data = await api.shareTrip(trip.value.id)
+    const url = `${window.location.origin}${data.share_path}`
+    try {
+      await navigator.clipboard.writeText(url)
+      showToast('分享链接已复制，可直接发给同行人')
+    } catch {
+      window.prompt('复制分享链接', url)
+    }
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '分享失败')
+  }
+}
+
+async function archiveTrip(tripId: number, archived: boolean) {
+  try {
+    await api.archiveTrip(tripId, archived)
+    const flag = archived ? 1 : 0
+    trips.value = trips.value.map((item) =>
+      item.id === tripId ? { ...item, archived_flag: flag, archived_at: null } : item,
+    )
+    if (trip.value && trip.value.id === tripId) {
+      trip.value = { ...trip.value, archived_flag: flag }
+    }
+    showToast(archived ? '行程已归档' : '行程已恢复')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '操作失败')
+  }
+}
+
+async function removeTrip(tripId: number) {
+  if (!window.confirm('确认删除该行程？删除后不可恢复。')) return
+  try {
+    await api.deleteTrip(tripId)
+    trips.value = trips.value.filter((item) => item.id !== tripId)
+    if (trip.value && trip.value.id === tripId) {
+      trip.value = null
+      versions.value = []
+      exportRecords.value = []
+      compareResult.value = null
+    }
+    showToast('行程已删除')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '删除失败')
+  }
+}
+
+async function selectTrip(tripId: number) {
+  const target = trips.value.find((item) => item.id === tripId)
+  tripListOpen.value = false
+  if (!target) return
+  // 仍有关联会话时回到对话，保留多轮上下文；否则作为独立行程打开
+  if (target.conversation_id) {
+    await openConversation(target.conversation_id)
+    return
+  }
+  await openStandaloneTrip(tripId)
+}
+
+async function openStandaloneTrip(tripId: number) {
+  if (streaming.value) return
+  activeId.value = null
+  messages.value = []
+  slots.value = {}
+  missingSlots.value = []
+  compareResult.value = null
+  errorMsg.value = ''
+  try {
+    trip.value = await api.getTrip(tripId)
+    await loadTripAux(tripId)
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '行程加载失败')
+  }
+}
+
 async function refreshConversation() {
   if (!activeId.value) return
   try {
@@ -419,9 +586,16 @@ async function sendMessage(text: string) {
   let conversationId = activeId.value
   if (!conversationId) {
     try {
-      const created = await api.createConversation(user.value.id)
-      conversationId = created.id
-      activeId.value = created.id
+      // 独立行程首次发言时自动续开会话，把行程绑定为当前上下文
+      if (trip.value) {
+        const resumed = await api.resumeTrip(trip.value.id)
+        conversationId = resumed.conversation_id
+        activeId.value = conversationId
+      } else {
+        const created = await api.createConversation(user.value.id)
+        conversationId = created.id
+        activeId.value = created.id
+      }
       await loadConversations()
     } catch (err) {
       showToast(err instanceof Error ? err.message : '新建会话失败')
@@ -561,6 +735,10 @@ async function exportTrip(format: 'PDF' | 'LONG_IMAGE' | 'WECHAT_ARTICLE') {
 }
 
 onMounted(async () => {
+  if (sharedToken) {
+    booting.value = false
+    return
+  }
   const savedOpenId = localStorage.getItem(STORAGE_KEY)
   if (savedOpenId) {
     openIdInput.value = savedOpenId
@@ -583,7 +761,10 @@ onMounted(async () => {
 <template>
   <div class="app-shell">
     <a class="skip-link" href="#main-content">跳到主要内容</a>
-    <div v-if="booting" class="splash">
+
+    <SharedTripView v-if="sharedToken" :token="sharedToken" />
+
+    <div v-else-if="booting" class="splash">
       <div class="splash-logo" />
       <p class="muted">正在进入旅行规划空间…</p>
     </div>
@@ -711,8 +892,8 @@ onMounted(async () => {
             </button>
           </form>
 
-          <form v-else class="login-form" @submit.prevent="forgotForm.resetToken ? submitReset() : submitForgot()">
-            <template v-if="!forgotForm.resetToken">
+          <form v-else class="login-form" @submit.prevent="forgotForm.stage === 'confirm' ? submitReset() : submitForgot()">
+            <template v-if="forgotForm.stage === 'request'">
               <label>
                 用户名或邮箱
                 <input v-model="forgotForm.account" name="account" type="text" autocomplete="username" spellcheck="false" placeholder="注册时使用的用户名或邮箱" />
@@ -728,10 +909,15 @@ onMounted(async () => {
                 </div>
               </label>
               <button type="submit" class="login-btn" :disabled="loggingIn">
-                {{ loggingIn ? '校验中…' : '获取重置凭证' }}
+                {{ loggingIn ? '发送中…' : '发送邮箱验证码' }}
               </button>
+              <p class="auth-note muted">验证码会发送到账号绑定的邮箱；未绑定邮箱请联系管理员。</p>
             </template>
             <template v-else>
+              <label>
+                邮箱验证码
+                <input v-model="forgotForm.verifyCode" name="verify_code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" spellcheck="false" placeholder="6 位数字验证码" />
+              </label>
               <label>
                 新密码
                 <input v-model="forgotForm.newPassword" name="new_password" type="password" autocomplete="new-password" placeholder="至少 8 位，需含字母与数字" />
@@ -739,7 +925,9 @@ onMounted(async () => {
               <button type="submit" class="login-btn" :disabled="loggingIn">
                 {{ loggingIn ? '提交中…' : '确认重置密码' }}
               </button>
-              <p class="auth-note muted">重置凭证 10 分钟内有效，且仅可使用一次。</p>
+              <p class="auth-note muted">验证码 10 分钟内有效，最多输错 5 次。</p>
+              <p v-if="forgotDebugCode" class="auth-note muted">联调验证码：{{ forgotDebugCode }}</p>
+              <button type="button" class="link-btn" @click="switchTab('forgot'); refreshCaptcha()">未收到验证码？重新获取</button>
             </template>
           </form>
 
@@ -782,6 +970,15 @@ onMounted(async () => {
         <button type="button" class="new-chat-btn" :disabled="streaming" @click="newConversation">
           + 新的规划
         </button>
+        <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="openTripList">
+          我的行程
+        </button>
+        <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="openTips">
+          出行锦囊
+        </button>
+        <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="openExplore">
+          景点酒店
+        </button>
 
         <nav class="conversation-list">
           <div v-for="item in conversations" :key="item.id" class="conversation-row">
@@ -816,6 +1013,15 @@ onMounted(async () => {
           <p v-if="!conversations.length" class="sidebar-empty muted">
             还没有会话，直接输入旅行需求即可开始。
           </p>
+          <button
+            v-if="hasMoreConversations"
+            type="button"
+            class="load-more-btn"
+            :disabled="loadingMore"
+            @click="loadMoreConversations"
+          >
+            {{ loadingMore ? '加载中…' : '加载更多会话' }}
+          </button>
         </nav>
 
         <div class="sidebar-footer">
@@ -832,7 +1038,7 @@ onMounted(async () => {
         <div class="workspace-head">
           <span class="workspace-title">{{ conversationTitle }}</span>
           <span class="workspace-sub muted">
-            {{ activeId ? `会话 #${activeId}` : '新会话将在首次提问时创建' }}
+            {{ activeId ? `会话 #${activeId}` : trip ? '独立行程：直接输入即可继续调整' : '新会话将在首次提问时创建' }}
           </span>
         </div>
         <div class="workspace-body">
@@ -861,6 +1067,7 @@ onMounted(async () => {
             @update-item="updateItem"
             @delete-item="deleteItem"
             @move-item="moveItem"
+            @share="shareTrip"
             @add-item="addItem"
           />
         </div>
@@ -873,6 +1080,20 @@ onMounted(async () => {
         @updated="handleProfileUpdated"
         @logout="handleProfileLogout"
       />
+
+      <TripListPanel
+        v-if="tripListOpen"
+        :items="trips"
+        :loading="tripsLoading"
+        @close="closeTripList"
+        @select="selectTrip"
+        @archive="archiveTrip"
+        @remove="removeTrip"
+      />
+
+      <TipsPanel v-if="tipsOpen" @close="tipsOpen = false" />
+
+      <ExplorePanel v-if="exploreOpen" @close="exploreOpen = false" />
 
       <ChatWidget v-if="user" :user="user" />
 
@@ -887,7 +1108,7 @@ onMounted(async () => {
           <div class="confirm-box">
             <h3 id="confirm-title">删除这个规划？</h3>
             <p class="confirm-text">
-              「{{ pendingDelete.title || '未命名会话' }}」的对话记录与行程会一并移除，删除后不可恢复。
+              「{{ pendingDelete.title || '未命名会话' }}」的对话记录会移除，行程会保留在「我的行程」中，对话删除后不可恢复。
             </p>
             <div class="confirm-actions">
               <button type="button" class="confirm-btn ghost" :disabled="deleting" @click="pendingDelete = null">
@@ -1292,6 +1513,21 @@ onMounted(async () => {
   text-align: center;
 }
 
+.link-btn {
+  align-self: center;
+  margin: 0;
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  color: var(--accent-strong);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
 .login-btn.ghost {
   background: #fff;
   color: var(--accent-strong);
@@ -1413,6 +1649,18 @@ onMounted(async () => {
 .new-chat-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.new-chat-btn--ghost {
+  margin-top: 8px;
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+}
+
+.new-chat-btn--ghost:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
 }
 
 .conversation-list {
@@ -1609,6 +1857,28 @@ onMounted(async () => {
   font-size: 12px;
   padding: 10px;
   line-height: 1.6;
+}
+
+.load-more-btn {
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--line-strong);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.load-more-btn:hover:not(:disabled) {
+  color: var(--accent-strong);
+  border-color: var(--accent);
+}
+
+.load-more-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .sidebar-footer {

@@ -113,5 +113,54 @@ export interface Overview {
   menus: number
   permissions: number
   users: number
+  trips: number
+  archived_trips: number
+  conversations: number
+  exports: number
+  tool_calls: number
+  tool_degraded: number
+  tool_degrade_rate: number
+  active_users_30d: number
   redis_backend: string
+}
+
+export interface ToolCallLog {
+  id: number
+  call_id: string | null
+  trace_id: string | null
+  tool_type: string
+  status: string
+  degrade_flag: number | null
+  cost_ms: number | null
+  result_count: number | null
+  response_summary: string | null
+  error_code: string | null
+  error_msg: string | null
+  called_at: string | null
+}
+
+export interface RouteTemplate {
+  id: number
+  route_code: string
+  title: string
+  city: string | null
+  day_count: number | null
+  tags: string | null
+  summary: string | null
+  content: string | null
+  status: number
+  sort_no: number
+  created_at: string | null
+}
+
+export interface AgentPersona {
+  id: number
+  persona_code: string
+  persona_name: string
+  tone: string | null
+  greeting: string | null
+  system_prompt: string | null
+  status: number
+  sort_no: number
+  created_at: string | null
 }

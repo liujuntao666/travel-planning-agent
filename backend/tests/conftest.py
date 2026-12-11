@@ -1,6 +1,7 @@
 import os
 import tempfile
 from datetime import date, datetime, time
+from uuid import uuid4
 
 import pytest
 
@@ -9,6 +10,14 @@ os.environ["DATABASE_URL"] = f"sqlite:///{TMP_DIR}/test.db"
 os.environ["AUTO_CREATE_TABLES"] = "true"
 os.environ["EXPORT_DIR"] = f"{TMP_DIR}/exports"
 os.environ["TOOL_TIMEOUT_MS"] = "5000"
+# 测试不依赖外部 Redis / Kafka / 调度器：缺失时走进程内降级，避免本机 deploy/.env 干扰
+os.environ["REDIS_REQUIRED"] = "false"
+os.environ["REDIS_URL"] = "redis://127.0.0.1:6399/0"
+os.environ["EVENT_PIPELINE_ENABLED"] = "false"
+os.environ["SCHEDULER_ENABLED"] = "false"
+# 测试环境打开验证码与找回密码 debug，便于直接读取校验值；生产默认关闭
+os.environ["CAPTCHA_DEBUG"] = "true"
+os.environ["PASSWORD_RESET_DEBUG"] = "true"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -125,7 +134,16 @@ def client():
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     seed_resources()
-    with TestClient(app) as test_client:
+    # 写接口要求 Idempotency-Key；测试里为每个写请求自动补一个唯一值
+    class ApiTestClient(TestClient):
+        def request(self, method, url, **kwargs):
+            if method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+                headers = dict(kwargs.pop("headers", None) or {})
+                headers.setdefault("Idempotency-Key", uuid4().hex)
+                kwargs["headers"] = headers
+            return super().request(method, url, **kwargs)
+
+    with ApiTestClient(app) as test_client:
         yield test_client
 
 

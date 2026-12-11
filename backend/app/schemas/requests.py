@@ -3,7 +3,6 @@
 时间统一用 HH:MM 或 HH:MM:SS 字符串，跨字段约束（结束晚于开始、ref_id/ref_name 二选一）
 放在 model_validator 里，保证进入服务层的数据已经是自洽的。
 """
-import re
 from datetime import date, time
 from typing import Literal
 
@@ -102,3 +101,8 @@ class HotelReplaceIn(BaseModel):
 
 class ExportIn(BaseModel):
     format: ExportFormat
+
+
+class TripUpdateIn(BaseModel):
+    """行程属性更新：归档标记与生命周期状态解耦，避免恢复时丢失业务状态。"""
+    archived: bool | None = None

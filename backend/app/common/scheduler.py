@@ -1,14 +1,16 @@
-"""APScheduler 定时任务：每日刷新用户标签、清理过期导出文件。"""
+"""APScheduler 定时任务：每日刷新用户标签、清理过期导出文件、发送出行提醒。"""
 import time
+from datetime import date, datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
 
 from app.common.config import settings
 from app.common.db import SessionLocal
 from app.common.logging import get_logger
-from app.models import TripExport, User
+from app.common.notify import send_trip_reminder, smtp_ready
+from app.models import Trip, TripDay, TripExport, TripVersion, User
 from app.profile.service import refresh_user_tags
 
 log = get_logger(__name__)
@@ -116,6 +118,96 @@ def _cleanup_expired_exports_daily() -> None:
                 log.exception("过期导出文件清理 Session 关闭失败")
 
 
+def _send_trip_reminders_daily() -> None:
+    """扫描 N 天后出发的未删除行程，按用户邮箱发送一次出发提醒。
+
+    以 Trip.reminder_sent_at 做幂等标记：只有邮件真正投递成功才写入，
+    SMTP 未配置或无邮箱时直接跳过，避免把提醒状态误标记为已发送。
+    """
+    if not getattr(settings, "trip_reminder_enabled", True):
+        return
+    if not smtp_ready():
+        log.info("出行提醒跳过：SMTP 未配置")
+        return
+    # 以「今天 ~ 今天+N」为窗口：应发未发的行程会每天重试，直到出发或发送成功
+    today = date.today()
+    window_end = today + timedelta(days=getattr(settings, "trip_reminder_days", 1))
+    started = time.perf_counter()
+    sent = skipped = failed = 0
+    db = None
+    try:
+        db = SessionLocal()
+        # 当前版本下最早的一天即出发日；用子查询聚合避免逐行程查明细
+        start_dates = (
+            select(
+                TripDay.trip_version_id.label("version_id"),
+                func.min(TripDay.day_date).label("start_date"),
+            )
+            .where(TripDay.deleted == 0)
+            .group_by(TripDay.trip_version_id)
+            .subquery()
+        )
+        rows = db.execute(
+            select(Trip, User, start_dates.c.start_date)
+            .join(
+                TripVersion,
+                and_(
+                    TripVersion.trip_id == Trip.id,
+                    TripVersion.current_flag == 1,
+                    TripVersion.deleted == 0,
+                ),
+            )
+            .join(start_dates, start_dates.c.version_id == TripVersion.id)
+            .join(User, User.id == Trip.user_id)
+            .where(
+                Trip.deleted == 0,
+                Trip.archived_flag == 0,
+                Trip.reminder_sent_at.is_(None),
+                start_dates.c.start_date >= today,
+                start_dates.c.start_date <= window_end,
+            )
+        ).all()
+        for trip, owner, start_date in rows:
+            if not owner.email:
+                skipped += 1
+                continue
+            ok = send_trip_reminder(
+                owner.email,
+                trip.title or "我的行程",
+                start_date.isoformat(),
+                trip.day_count or 1,
+                trip.dest_cities,
+            )
+            if not ok:
+                skipped += 1
+                continue
+            trip.reminder_sent_at = datetime.now()
+            try:
+                db.commit()
+                sent += 1
+            except Exception:
+                failed += 1
+                db.rollback()
+                log.exception("出行提醒状态写入失败，trip_id=%s", trip.id)
+        log.info(
+            "出行提醒完成：窗口=%s~%s，发送=%d，跳过=%d，失败=%d，耗时=%.3f 秒",
+            today,
+            window_end,
+            sent,
+            skipped,
+            failed,
+            time.perf_counter() - started,
+        )
+    except Exception:
+        log.exception("出行提醒任务失败")
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                log.exception("出行提醒 Session 关闭失败")
+
+
 def start_scheduler() -> None:
     """在 FastAPI lifespan 启动阶段注册并启动定时任务，导入模块时不会启动。"""
     global _scheduler
@@ -127,6 +219,7 @@ def start_scheduler() -> None:
 
     tag_cron = getattr(settings, "tag_refresh_cron", "0 3 * * *")
     export_cron = getattr(settings, "export_cleanup_cron", "30 3 * * *")
+    reminder_cron = getattr(settings, "trip_reminder_cron", "0 9 * * *")
     # AsyncIOScheduler 与 FastAPI 共用事件循环；同步 job 由执行器运行，避免阻塞事件循环。
     scheduler = AsyncIOScheduler()
     scheduler.add_job(
@@ -143,9 +236,22 @@ def start_scheduler() -> None:
         max_instances=1,
         coalesce=True,
     )
+    if getattr(settings, "trip_reminder_enabled", True):
+        scheduler.add_job(
+            _send_trip_reminders_daily,
+            CronTrigger.from_crontab(reminder_cron),
+            id="daily_trip_reminder",
+            max_instances=1,
+            coalesce=True,
+        )
     scheduler.start()
     _scheduler = scheduler
-    log.info("定时任务已启动：标签刷新=%s，导出清理=%s", tag_cron, export_cron)
+    log.info(
+        "定时任务已启动：标签刷新=%s，导出清理=%s，出行提醒=%s",
+        tag_cron,
+        export_cron,
+        reminder_cron,
+    )
 
 
 def shutdown_scheduler() -> None:

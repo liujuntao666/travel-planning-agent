@@ -3,7 +3,7 @@
 基于大模型与智能体的全自动个性化旅行规划系统：一句话说出「去哪、几天、几人、预算」，系统自动查（实时信息）、自动算（时间与预算）、自动排（路线与节奏），输出完整可出行行程方案。
 
 - C 端（本期已实现）：对话式行程规划、可视化编辑、AI 重排、版本对比回退、一键导出
-- B 端（规划中）：旅行社线路库、智能体话术风格配置、经营统计
+- B 端（管理控制台）：RBAC 角色/菜单/接口权限、工具日志、经营统计、线路库与话术风格配置
 - 边界：支付与预订交易不在本期范围内
 
 ## 技术栈
@@ -84,7 +84,12 @@ npm run dev
 | GET | `/conversations/{id}` | 会话详情（消息、槽位、当前行程） |
 | POST | `/conversations/{id}/messages` | 发送消息（非流式） |
 | POST | `/conversations/{id}/messages/stream` | 发送消息（SSE：start/slots/tool/degrade/chunk/done/error） |
+| GET | `/trips` | 我的行程列表（按更新时间倒序，支持标题/目的地检索） |
 | GET | `/trips/{id}` | 行程详情（按天时间轴、预算、问题、降级说明） |
+| PATCH/DELETE | `/trips/{id}` | 归档 / 恢复 / 删除行程 |
+| POST | `/trips/{id}/resume` | 独立行程续聊（新建会话并绑定当前行程） |
+| POST/DELETE | `/trips/{id}/share` | 生成 / 撤销公开分享链接 |
+| GET | `/public/trips/{token}` | 免登录只读查看分享行程 |
 | PATCH/DELETE | `/trips/{id}/items/{item_id}` | 修改时段 / 删除条目 |
 | POST | `/trips/{id}/items/{item_id}/move` | 上移 / 下移 |
 | POST | `/trips/{id}/items` | 新增条目 |
@@ -98,6 +103,9 @@ npm run dev
 | GET | `/resources/cities\|pois\|hotels` | 城市、景点、酒店资源 |
 | GET | `/meta/styles` | 七类行程风格 |
 | GET | `/tips` | 旅行锦囊 |
+| GET | `/admin/overview` | 后台经营统计（行程/会话/导出/活跃用户/工具降级率） |
+| GET/POST/PATCH/DELETE | `/ops/routes` | 线路库（B 端运营配置） |
+| GET/POST/PATCH/DELETE | `/ops/personas` | 智能体话术风格配置 |
 | GET | `/tool-logs` | 工具调用日志（可按 trace / 会话 / 行程过滤） |
 | GET | `/health` | 健康检查 |
 
@@ -140,13 +148,16 @@ CI 在 push / PR 到 `main`、`develop` 时自动执行以上检查。
 |---|---|---|
 | M1 核心闭环 | FR-01/02/03 | 已完成：一句话生成完整行程端到端可用 |
 | M2 完整体验 | FR-04～08 | 已完成：交通/住宿/美食、编辑重排、导出 |
-| M3 扩展与后台 | FR-09/10/11 | 进行中：锦囊已接入；B 端后台待开发 |
+| M3 扩展与后台 | FR-09/10/11 | 已完成：锦囊与景点酒店浏览、公开分享、邮件出行提醒、B 端线路库 / 话术风格 / 经营统计 / 工具日志 |
 | M4 回归与验收 | NFR | 进行中：单元与接口测试、降级演练、CI 已就绪 |
 
 ## 配置说明
 
-所有配置通过环境变量覆盖（见 `deploy/.env.example`）：`LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`、`DATABASE_URL`、`TOOL_TIMEOUT_MS`、`TOOL_OFFLINE`、`CORS_ORIGINS` 等。
+所有配置通过环境变量覆盖（见 `deploy/.env.example`）：`LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`、`DATABASE_URL`、`TOOL_TIMEOUT_MS`、`TOOL_OFFLINE`、`CORS_ORIGINS`、`SMTP_HOST` 等。
 
+> 找回密码通过邮箱验证码完成，生产环境需配置 `SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASSWORD / SMTP_FROM`；
+> 本地未配置 SMTP 时验证码只写后端日志，不会通过接口返回。
+>
 > 不要把真实密钥写入仓库；`.env` 已被 `.gitignore` 排除。
 
 ## 本地访问地址

@@ -7,6 +7,8 @@ from app.models.base import Base
 from app.models.chat import ChatMessage, ChatThread
 from app.models.idempotency import IdempotencyRecord
 from app.models.log import ContentAuditLog, ToolCallLog
+from app.models.ops import AgentPersona, RouteTemplate
+from app.models.profile import TagDict, UserEvent, UserTag
 from app.models.rbac import (
     Menu,
     Permission,
@@ -15,7 +17,6 @@ from app.models.rbac import (
     RolePermission,
     UserRole,
 )
-from app.models.profile import TagDict, UserEvent, UserTag
 from app.models.resource import (
     Hotel,
     Poi,
@@ -66,6 +67,8 @@ __all__ = [
     "TravelTips",
     "TripStyle",
     "ToolCallLog",
+    "RouteTemplate",
+    "AgentPersona",
     "ContentAuditLog",
     "UserEvent",
     "TagDict",

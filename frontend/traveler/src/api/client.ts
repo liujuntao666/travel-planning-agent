@@ -6,11 +6,16 @@ import type {
   ChatResult,
   ConversationDetail,
   ConversationSummary,
+  Dictionaries,
   ExportRecord,
+  HotelItem,
+  PoiItem,
   PoiOption,
   StreamHandler,
   StyleOption,
+  TipsItem,
   Trip,
+  TripSummary,
   User,
   VersionCompare,
   VersionInfo,
@@ -130,16 +135,17 @@ export const api = {
       data: { old_password: oldPassword, new_password: newPassword },
     }),
 
+  // 找回密码只下发验证码，不再返回重置令牌；debug_code 仅联调环境存在
   forgotPassword: (account: string, captchaId: string, captchaCode: string) =>
-    request<{ message: string; expires_in: number; reset_token: string | null }>(
+    request<{ message: string; expires_in: number; debug_code?: string }>(
       '/auth/password/forgot',
       { method: 'POST', data: { account, captcha_id: captchaId, captcha_code: captchaCode } },
     ),
 
-  resetPassword: (resetToken: string, newPassword: string) =>
+  resetPassword: (account: string, code: string, newPassword: string) =>
     request<{ message: string }>('/auth/password/reset', {
       method: 'POST',
-      data: { reset_token: resetToken, new_password: newPassword },
+      data: { account, code, new_password: newPassword },
     }),
 
   myTags: () => request<{ items: UserTagItem[]; total: number }>('/profile/tags'),
@@ -160,13 +166,11 @@ export const api = {
       data: { user_id: userId, title: title || null },
     }),
 
-  // 只取第一页 50 条并按 id 倒序：C 端会话量有限，当前不做翻页，超出部分不会展示。
-  listConversations: async (userId: number) => {
-    const page = await request<PageResult<ConversationSummary>>('/conversations', {
-      params: { user_id: userId, page: 1, page_size: 50, sort: 'id:desc' },
-    })
-    return page.items
-  },
+  // 会话列表分页加载：默认每页 20 条，返回完整分页结构以便「加载更多」。
+  listConversations: (userId: number, pageNo = 1, size = 20) =>
+    request<PageResult<ConversationSummary>>('/conversations', {
+      params: { user_id: userId, page: pageNo, page_size: size, sort: 'id:desc' },
+    }),
 
   conversationDetail: (conversationId: number) =>
     request<ConversationDetail>(`/conversations/${conversationId}`),
@@ -180,7 +184,44 @@ export const api = {
       data: { content, start_date: startDate || null },
     }),
 
+  // 我的行程：一次取第一页 50 条，按更新时间倒序；条目多了再引入翻页
+  listTrips: async () => {
+    const page = await request<PageResult<TripSummary>>('/trips', {
+      params: { page: 1, page_size: 50 },
+    })
+    return page.items
+  },
   getTrip: (tripId: number) => request<Trip>(`/trips/${tripId}`),
+
+  archiveTrip: (tripId: number, archived: boolean) =>
+    request<{ id: number; status: number; archived_flag: number }>(`/trips/${tripId}`, {
+      method: 'PATCH',
+      data: { archived },
+    }),
+
+  deleteTrip: (tripId: number) =>
+    request<{ id: number; deleted: boolean }>(`/trips/${tripId}`, { method: 'DELETE' }),
+
+  // 独立行程续聊：新建会话并绑定该行程，返回新会话 id
+  resumeTrip: (tripId: number) =>
+    request<{ conversation_id: number; trip_id: number; title: string | null }>(
+      `/trips/${tripId}/resume`,
+      { method: 'POST' },
+    ),
+
+  // 公开分享：生成令牌后可免登录只读查看，撤销后链接立即失效
+  shareTrip: (tripId: number) =>
+    request<{ trip_id: number; share_token: string; share_path: string }>(
+      `/trips/${tripId}/share`,
+      { method: 'POST' },
+    ),
+
+  revokeShare: (tripId: number) =>
+    request<{ trip_id: number; revoked: boolean }>(`/trips/${tripId}/share`, {
+      method: 'DELETE',
+    }),
+
+  getSharedTrip: (token: string) => request<Trip>(`/public/trips/${encodeURIComponent(token)}`),
 
   // 版本列表一次取 100 条并按版本号倒序，最新版本在最前，前端不做分页。
   versions: async (tripId: number) => {
@@ -265,6 +306,41 @@ export const api = {
   styles: () => request<StyleOption[]>('/meta/styles'),
 
   cities: () => request<string[]>('/resources/cities'),
+
+  dictionaries: () => request<Dictionaries>('/meta/dictionaries'),
+
+  tips: async (city?: string, category?: string, keyword?: string) => {
+    const page = await request<PageResult<TipsItem>>('/tips', {
+      params: {
+        city: city || undefined,
+        category: category || undefined,
+        keyword: keyword || undefined,
+        page: 1,
+        page_size: 50,
+      },
+    })
+    return page.items
+  },
+
+  browsePois: (params: { city?: string; keyword?: string; page?: number; pageSize?: number }) =>
+    request<PageResult<PoiItem>>('/resources/pois', {
+      params: {
+        city: params.city || undefined,
+        keyword: params.keyword || undefined,
+        page: params.page || 1,
+        page_size: params.pageSize || 20,
+      },
+    }),
+
+  browseHotels: (params: { city?: string; keyword?: string; page?: number; pageSize?: number }) =>
+    request<PageResult<HotelItem>>('/resources/hotels', {
+      params: {
+        city: params.city || undefined,
+        keyword: params.keyword || undefined,
+        page: params.page || 1,
+        page_size: params.pageSize || 20,
+      },
+    }),
 
   // POI 搜索取前 100 条；空字符串转成 undefined，让 http 层把该参数从 query 中剔除。
   pois: async (city?: string, keyword?: string) => {

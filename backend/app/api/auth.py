@@ -4,15 +4,17 @@
 除验证码、注册、登录、找回与重置外，其余接口都要求 Bearer 令牌，依赖
 get_current_user 做会话校验、load_user_authz 取权限快照；限流与失败锁定共用 Redis 计数。
 """
+import hashlib
+import hmac
 import secrets
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.common.auth import get_current_user, bearer_scheme
+from app.common.auth import bearer_scheme, get_current_user
 from app.common.auth_session import (
     create_session,
     revoke_other_sessions,
@@ -24,6 +26,8 @@ from app.common.captcha import generate_captcha, verify_captcha
 from app.common.config import settings
 from app.common.db import get_db
 from app.common.errors import ConflictError, UnauthorizedError, ValidationError
+from app.common.logging import get_logger
+from app.common.notify import send_reset_code
 from app.common.ratelimit import (
     clear_login_failures,
     enforce,
@@ -37,7 +41,7 @@ from app.common.redis_client import (
     cache_set,
     redis_backend,
 )
-from app.common.security import hash_password, issue_token, token_digest, verify_password
+from app.common.security import hash_password, issue_token, verify_password
 from app.models import Role, User, UserRole
 from app.schemas.auth import (
     ForgotPasswordIn,
@@ -50,7 +54,19 @@ from app.schemas.auth import (
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+# 找回密码的验证码摘要按用户 ID 存放；尝试次数单独计数，成功或超限后一并删除
 RESET_PREFIX = "pwd:reset:"
+RESET_ATTEMPT_PREFIX = "pwd:reset:try:"
+RESET_CODE_INVALID = "验证码无效或已过期"
+
+log = get_logger(__name__)
+
+
+def _code_digest(code: str) -> str:
+    """验证码只有 6 位、可穷举，用带服务端密钥的 HMAC 存摘要，缓存泄露也无法离线还原。"""
+    return hmac.new(
+        settings.auth_secret.encode("utf-8"), code.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
 
 def client_ip(request: Request) -> str:
@@ -303,9 +319,16 @@ def change_password(
 
 @router.post("/password/forgot")
 def forgot_password(
-    payload: ForgotPasswordIn, request: Request, db: Session = Depends(get_db)
+    payload: ForgotPasswordIn,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
 ) -> dict:
-    """发起找回：验证码通过后生成一次性重置凭证；不区分账号是否存在，防止账号枚举。"""
+    """发起找回：图形验证码通过后，向账号绑定的邮箱发送 6 位验证码。
+
+    响应与账号是否存在无关，验证码本身也绝不出现在响应里，避免账号枚举与
+    凭用户名直接重置他人密码；未配置 SMTP 时只写开发日志，生产需配置邮件。
+    """
     ip = client_ip(request)
     enforce(f"forgot:ip:{ip}", 5, 300, "找回密码请求过于频繁，请稍后再试")
     if not verify_captcha(payload.captcha_id, payload.captcha_code):
@@ -317,26 +340,32 @@ def forgot_password(
             or_(User.username == payload.account, User.email == payload.account),
         )
     )
-    # 无论账号是否存在都返回同一句提示，只有存在时才带 reset_token，避免被用来探测账号
     response = {
-        "message": "如果账号存在，重置凭证已生成，请在有效期内完成重置",
+        "message": "如果账号存在且已绑定邮箱，验证码已发送；未收到请联系管理员",
         "expires_in": settings.password_reset_ttl_s,
     }
     if not user:
-        response["reset_token"] = None
         return response
 
-    # 明文 token 只在这里返回一次，服务端仅存其摘要；先删同摘要键确保旧值被覆盖
-    token = secrets.token_urlsafe(32)
-    cache_delete(f"{RESET_PREFIX}{token_digest(token)}")
-    from app.common.redis_client import cache_set
+    # 同一账号限频，避免把找回接口当成给他人邮箱刷信的通道
+    enforce(f"forgot:user:{user.id}", 3, 600, "该账号找回请求过于频繁，请稍后再试")
 
-    cache_set(
-        f"{RESET_PREFIX}{token_digest(token)}",
-        str(user.id),
-        settings.password_reset_ttl_s,
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    code_key = f"{RESET_PREFIX}{user.id}"
+    attempt_key = f"{RESET_ATTEMPT_PREFIX}{user.id}"
+    cache_delete(code_key, attempt_key)
+    # 只存摘要，缓存泄漏也无法还原验证码；有效期与提示文案保持一致
+    cache_set(code_key, _code_digest(code), settings.password_reset_ttl_s)
+
+    # 邮件放到响应后异步发，避免响应耗时差异被用来判断账号是否存在
+    background_tasks.add_task(
+        send_reset_code, user.email, code, max(1, settings.password_reset_ttl_s // 60)
     )
-    response["reset_token"] = token
+    log.info("password_reset_code_issued user_id=%s", user.id)
+
+    if settings.password_reset_debug:
+        # 仅联调/自动化测试使用，生产必须保持关闭
+        response["debug_code"] = code
     return response
 
 
@@ -344,22 +373,39 @@ def forgot_password(
 def reset_password(
     payload: ResetPasswordIn, request: Request, db: Session = Depends(get_db)
 ) -> dict:
-    """用一次性凭证重置密码：校验凭证 → 改密 → 删凭证 → 吊销全部会话与权限缓存。"""
+    """用账号 + 一次性验证码重置密码：校验通过后改密、吊销全部会话并清权限缓存。"""
     ip = client_ip(request)
     enforce(f"reset:ip:{ip}", 10, 300, "重置请求过于频繁，请稍后再试")
 
-    # 凭证 key 用摘要拼接，Redis 里不出现明文 token
-    key = f"{RESET_PREFIX}{token_digest(payload.reset_token)}"
-    raw = cache_get(key)
-    if not raw:
-        raise ValidationError("重置凭证无效或已过期")
-    user = db.scalar(select(User).where(User.id == int(raw), User.deleted == 0))
+    user = db.scalar(
+        select(User).where(
+            User.deleted == 0,
+            or_(User.username == payload.account, User.email == payload.account),
+        )
+    )
+    # 账号不存在与验证码错误返回同一文案，避免被用来探测账号是否注册
     if not user:
-        raise ValidationError("账号不存在或已被删除")
+        raise ValidationError(RESET_CODE_INVALID)
+
+    code_key = f"{RESET_PREFIX}{user.id}"
+    attempt_key = f"{RESET_ATTEMPT_PREFIX}{user.id}"
+    expected = cache_get(code_key)
+    if not expected:
+        raise ValidationError(RESET_CODE_INVALID)
+
+    attempts = int(cache_get(attempt_key) or 0)
+    if attempts >= settings.password_reset_max_attempts:
+        cache_delete(code_key, attempt_key)
+        raise ValidationError("验证码错误次数过多，请重新获取")
+
+    if not secrets.compare_digest(expected, _code_digest(payload.code)):
+        # 输错计数达到上限即作废验证码，必须重新走找回流程
+        cache_set(attempt_key, str(attempts + 1), settings.password_reset_ttl_s)
+        raise ValidationError(RESET_CODE_INVALID)
 
     user.password_hash = hash_password(payload.new_password)
     db.commit()
-    cache_delete(key)  # 一次性语义：用后即删，防重放
+    cache_delete(code_key, attempt_key)  # 一次性语义：用后即删，防重放
     revoke_user_sessions(user.id)  # 所有设备下线，强制用新密码重新登录
     invalidate_user_authz(user.id)  # 权限快照随会话一起重建，避免旧快照残留
     clear_login_failures(user.username or "", ip)

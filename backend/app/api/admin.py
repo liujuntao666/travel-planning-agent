@@ -5,6 +5,8 @@ get_current_user 的会话校验和 load_user_authz 的权限快照缓存。
 写操作提交后按影响面失效缓存：只影响某角色用 invalidate_role_authz，
 菜单/权限定义变更用 invalidate_all_authz，用户角色变更用 invalidate_user_authz。
 """
+from datetime import datetime, timedelta
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -12,10 +14,11 @@ from sqlalchemy.orm import Session
 from app.common.auth import get_current_user
 from app.common.auth_session import revoke_user_sessions
 from app.common.db import get_db
-from app.common.errors import ConflictError, NotFoundError, ValidationError
+from app.common.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.common.pagination import PageParams, paginate
 from app.common.ratelimit import TooManyRequestsError  # noqa: F401
 from app.common.rbac import (
+    has_permission,
     invalidate_all_authz,
     invalidate_role_authz,
     invalidate_user_authz,
@@ -23,7 +26,19 @@ from app.common.rbac import (
     require_permission,
 )
 from app.common.redis_client import redis_backend
-from app.models import Menu, Permission, Role, RoleMenu, RolePermission, User, UserRole
+from app.models import (
+    Conversation,
+    Menu,
+    Permission,
+    Role,
+    RoleMenu,
+    RolePermission,
+    ToolCallLog,
+    Trip,
+    TripExport,
+    User,
+    UserRole,
+)
 from app.schemas.admin import (
     MenuCreateIn,
     MenuIdsIn,
@@ -127,9 +142,30 @@ def _get_permission(db: Session, permission_id: int) -> Permission:
     return permission
 
 
-@router.get("/overview", dependencies=[Depends(require_permission("rbac:role:list"))])
+def _overview_guard(
+    current: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> User:
+    """工作台允许「角色管理」或「工具日志」任一权限访问，运营账号也能看业务指标。"""
+    if not (
+        has_permission(db, current, "rbac:role:list")
+        or has_permission(db, current, "system:log:read")
+    ):
+        raise ForbiddenError("缺少接口权限：rbac:role:list 或 system:log:read")
+    return current
+
+
+@router.get("/overview", dependencies=[Depends(_overview_guard)])
 def overview(db: Session = Depends(get_db)) -> dict:
-    """RBAC 总览：角色/菜单/权限/用户数量与当前 Redis 后端，用于后台首页卡片。"""
+    """后台总览：RBAC 计数 + 业务运营指标（行程、会话、导出、工具调用降级率）。"""
+    since = datetime.now() - timedelta(days=30)
+    tool_calls = db.scalar(
+        select(func.count()).select_from(ToolCallLog).where(ToolCallLog.deleted == 0)
+    ) or 0
+    degraded_calls = db.scalar(
+        select(func.count()).select_from(ToolCallLog).where(
+            ToolCallLog.deleted == 0, ToolCallLog.degrade_flag == 1
+        )
+    ) or 0
     return {
         "roles": db.scalar(select(func.count()).select_from(Role).where(Role.deleted == 0)) or 0,
         "menus": db.scalar(select(func.count()).select_from(Menu).where(Menu.deleted == 0)) or 0,
@@ -137,6 +173,30 @@ def overview(db: Session = Depends(get_db)) -> dict:
             select(func.count()).select_from(Permission).where(Permission.deleted == 0)
         ) or 0,
         "users": db.scalar(select(func.count()).select_from(User).where(User.deleted == 0)) or 0,
+        "trips": db.scalar(
+            select(func.count()).select_from(Trip).where(Trip.deleted == 0)
+        ) or 0,
+        "archived_trips": db.scalar(
+            select(func.count()).select_from(Trip).where(
+                Trip.deleted == 0, Trip.archived_flag == 1
+            )
+        ) or 0,
+        "conversations": db.scalar(
+            select(func.count()).select_from(Conversation).where(Conversation.deleted == 0)
+        ) or 0,
+        "exports": db.scalar(
+            select(func.count()).select_from(TripExport).where(
+                TripExport.deleted == 0, TripExport.status == 2
+            )
+        ) or 0,
+        "tool_calls": tool_calls,
+        "tool_degraded": degraded_calls,
+        "tool_degrade_rate": round(degraded_calls / tool_calls * 100, 2) if tool_calls else 0.0,
+        "active_users_30d": db.scalar(
+            select(func.count()).select_from(User).where(
+                User.deleted == 0, User.last_login_at >= since
+            )
+        ) or 0,
         "redis_backend": redis_backend(),
     }
 

@@ -99,16 +99,25 @@ def delete_conversation(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict:
-    """软删会话及其消息、槽位、行程；全部走软删，保证审计与统计可追溯。"""
+    """软删会话及其消息、槽位；行程不删，只解绑，仍可从「我的行程」进入。
+
+    行程是用户花了多轮对话得到的成果，删除对话不应连带丢掉方案；
+    消息与槽位走软删保留审计痕迹。
+    """
     conversation = get_owned_conversation(db, conversation_id, current)
     conversation.deleted = 1
-    # 会话删除后，其消息、需求槽位与行程一并软删，避免列表与统计继续引用
-    for model in (Message, RequirementSlot, Trip):
+    for model in (Message, RequirementSlot):
         db.execute(
             update(model)
             .where(model.conversation_id == conversation_id, model.deleted == 0)
             .values(deleted=1)
         )
+    # 解绑而非删除：会话删除后行程成为独立行程，列表接口仍能取到
+    db.execute(
+        update(Trip)
+        .where(Trip.conversation_id == conversation_id, Trip.deleted == 0)
+        .values(conversation_id=None)
+    )
     record_event(db, current.id, "delete_conversation", "conversation", conversation_id)
     db.commit()
     return {"ok": True, "id": conversation_id}

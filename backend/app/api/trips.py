@@ -3,12 +3,16 @@
 路由级统一要求 trip:read，真正的写操作再叠加 trip:write；导出另需 export:create。
 所有行程都经 get_owned_trip 做归属校验（管理员放行），写操作后记录 profile 行为事件。
 """
+import secrets
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.common.auth import get_current_user, get_owned_trip
 from app.common.db import get_db
+from app.common.errors import ValidationError
 from app.common.pagination import PageParams, paginate
 from app.common.rbac import require_permission
 from app.export.service import FORMAT_LABEL, generate_export
@@ -24,13 +28,106 @@ from app.itinerary.service import (
     serialize_trip,
     update_item,
 )
-from app.models import TripExport, TripVersion, User
+from app.models import Conversation, Trip, TripDay, TripExport, TripVersion, User
 from app.profile.service import record_event
-from app.schemas.requests import ExportIn, HotelReplaceIn, ItemAddIn, ItemUpdateIn, MoveIn
+from app.schemas.requests import (
+    ExportIn,
+    HotelReplaceIn,
+    ItemAddIn,
+    ItemUpdateIn,
+    MoveIn,
+    TripUpdateIn,
+)
 
 WRITE_PERMISSION = [Depends(require_permission("trip:write"))]
 
 router = APIRouter(prefix="/trips", tags=["trips"], dependencies=[Depends(require_permission("trip:read"))])
+
+
+@router.get("")
+def list_trips(
+    keyword: str | None = Query(None, max_length=64),
+    status: int | None = Query(None, ge=1, le=4),
+    archived: bool | None = Query(None),
+    page_params: PageParams = Depends(),
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> dict:
+    """我的行程列表：只返回本人未删除行程，支持标题/目的地检索、状态与归档过滤。
+
+    列表不展开整棵行程树，只给卡片需要的摘要字段；开始日期与当前版本号
+    用两次批量查询补齐，避免逐条查询造成 N+1。
+    """
+    stmt = select(Trip).where(Trip.user_id == current.id, Trip.deleted == 0)
+    if keyword:
+        stmt = stmt.where(
+            or_(Trip.title.contains(keyword), Trip.dest_cities.contains(keyword))
+        )
+    if status is not None:
+        stmt = stmt.where(Trip.status == status)
+    if archived is not None:
+        stmt = stmt.where(Trip.archived_flag == (1 if archived else 0))
+    page = paginate(
+        db,
+        stmt,
+        page_params,
+        allowed_sort={
+            "id": Trip.id,
+            "updated_at": Trip.updated_at,
+            "budget_total": Trip.budget_total,
+            "day_count": Trip.day_count,
+        },
+        default_sort="updated_at:desc",
+    )
+
+    trips: list[Trip] = page["items"]
+    currents: dict[int, TripVersion] = {}
+    start_dates: dict[int, object] = {}
+    if trips:
+        versions = db.scalars(
+            select(TripVersion).where(
+                TripVersion.trip_id.in_([t.id for t in trips]),
+                TripVersion.current_flag == 1,
+                TripVersion.deleted == 0,
+            )
+        ).all()
+        currents = {v.trip_id: v for v in versions}
+        version_ids = [v.id for v in currents.values()]
+        if version_ids:
+            rows = db.execute(
+                select(TripDay.trip_version_id, func.min(TripDay.day_date))
+                .where(TripDay.trip_version_id.in_(version_ids), TripDay.deleted == 0)
+                .group_by(TripDay.trip_version_id)
+            ).all()
+            start_dates = {version_id: day for version_id, day in rows}
+
+    page["items"] = [
+        {
+            "id": trip.id,
+            "trip_no": trip.trip_no,
+            "title": trip.title,
+            "origin_city": trip.origin_city,
+            "dest_cities": trip.dest_cities,
+            "day_count": trip.day_count,
+            "night_count": trip.night_count,
+            "people_count": trip.people_count,
+            "budget_total": float(trip.budget_total) if trip.budget_total is not None else None,
+            "budget_level": trip.budget_level,
+            "style_code": trip.style_code,
+            "status": trip.status,
+            "archived_flag": trip.archived_flag,
+            "archived_at": trip.archived_at.isoformat() if trip.archived_at else None,
+            "degrade_flag": trip.degrade_flag,
+            "conversation_id": trip.conversation_id,
+            "version_no": currents[trip.id].version_no if trip.id in currents else None,
+            "start_date": (
+                start_dates.get(currents[trip.id].id) if trip.id in currents else None
+            ),
+            "updated_at": trip.updated_at.isoformat() if trip.updated_at else None,
+        }
+        for trip in trips
+    ]
+    return page
 
 
 @router.get("/{trip_id}")
@@ -41,6 +138,114 @@ def detail(
 ) -> dict:
     """行程详情：返回当前激活版本的完整结构，先校验归属再序列化。"""
     return serialize_trip(db, get_owned_trip(db, trip_id, current))
+
+
+@router.patch("/{trip_id}", dependencies=WRITE_PERMISSION)
+def update_trip(
+    trip_id: int,
+    payload: TripUpdateIn,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> dict:
+    """归档/恢复行程：只改 archived_flag，保留 status 的生成/确认/导出状态。"""
+    trip = get_owned_trip(db, trip_id, current)
+    data = payload.model_dump(exclude_unset=True)
+    if data.get("archived") is not None:
+        archived = bool(data["archived"])
+        trip.archived_flag = 1 if archived else 0
+        trip.archived_at = datetime.now() if archived else None
+        record_event(
+            db, current.id,
+            "archive_trip" if archived else "restore_trip",
+            "trip", trip.id,
+        )
+    db.commit()
+    return {
+        "id": trip.id,
+        "status": trip.status,
+        "archived_flag": trip.archived_flag,
+        "archived_at": trip.archived_at.isoformat() if trip.archived_at else None,
+        "updated_at": trip.updated_at.isoformat() if trip.updated_at else None,
+    }
+
+
+@router.delete("/{trip_id}", dependencies=WRITE_PERMISSION)
+def delete_trip(
+    trip_id: int,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> dict:
+    """软删行程：同时把仍指向该行程的会话解绑，避免会话详情读取到已删除行程。"""
+    trip = get_owned_trip(db, trip_id, current)
+    db.execute(
+        update(Conversation)
+        .where(Conversation.current_trip_id == trip.id)
+        .values(current_trip_id=None)
+    )
+    trip.deleted = 1
+    record_event(db, current.id, "delete_trip", "trip", trip.id)
+    db.commit()
+    return {"id": trip_id, "deleted": True}
+
+
+@router.post("/{trip_id}/resume", dependencies=WRITE_PERMISSION)
+def resume_trip(
+    trip_id: int,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> dict:
+    """为独立行程重新开一条会话，绑定 current_trip_id 后可继续多轮调整。"""
+    trip = get_owned_trip(db, trip_id, current)
+    if trip.archived_flag == 1:
+        raise ValidationError("行程已归档，请先恢复后再继续对话")
+    conversation = Conversation(
+        user_id=current.id,
+        title=trip.title or "我的行程",
+        status=1,
+        current_trip_id=trip.id,
+        message_count=0,
+    )
+    db.add(conversation)
+    db.flush()
+    trip.conversation_id = conversation.id
+    record_event(db, current.id, "resume_trip", "trip", trip.id)
+    db.commit()
+    return {
+        "conversation_id": conversation.id,
+        "trip_id": trip.id,
+        "title": conversation.title,
+    }
+
+
+@router.post("/{trip_id}/share", dependencies=WRITE_PERMISSION)
+def share_trip(
+    trip_id: int,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> dict:
+    """生成/复用公开分享令牌；已归档行程不允许分享。"""
+    trip = get_owned_trip(db, trip_id, current)
+    if trip.archived_flag == 1:
+        raise ValidationError("行程已归档，请先恢复后再分享")
+    if not trip.share_token:
+        trip.share_token = secrets.token_urlsafe(18)
+    record_event(db, current.id, "share_trip", "trip", trip.id)
+    db.commit()
+    return {"trip_id": trip.id, "share_token": trip.share_token,
+            "share_path": f"/?share={trip.share_token}"}
+
+
+@router.delete("/{trip_id}/share", dependencies=WRITE_PERMISSION)
+def revoke_share(
+    trip_id: int,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+) -> dict:
+    """撤销公开分享：清空令牌后旧链接立即失效。"""
+    trip = get_owned_trip(db, trip_id, current)
+    trip.share_token = None
+    db.commit()
+    return {"trip_id": trip.id, "revoked": True}
 
 
 @router.get("/{trip_id}/versions")

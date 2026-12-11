@@ -49,6 +49,15 @@ class Trip(Base, PKMixin, AuditMixin):
     current_version_no: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")
     status: Mapped[int | None] = mapped_column(Integer, default=1, server_default="1")
     degrade_flag: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")  # 1 表示有外部数据降级
+    # 归档与生命周期状态解耦：归档不再覆盖 status，恢复后可保留原业务状态
+    archived_flag: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 公开分享令牌：为空表示未分享，生成后可通过 /public/trips/{token} 免登录只读查看
+    share_token: Mapped[str | None] = mapped_column(String(32), unique=True)
+    # 出行提醒投递时间：为空表示尚未提醒，避免定时任务重复发送
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class TripVersion(Base, PKMixin, AuditMixin):

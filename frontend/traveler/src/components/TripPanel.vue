@@ -14,6 +14,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'replan'): void
+  (e: 'share'): void
   (e: 'export', format: 'PDF' | 'LONG_IMAGE' | 'WECHAT_ARTICLE'): void
   (e: 'activate', versionId: number): void
   (e: 'compare', base: number, target: number): void
@@ -93,6 +94,7 @@ function exportStatus(record: ExportRecord): string {
             </p>
           </div>
           <div class="trip-actions">
+            <button type="button" class="btn" :disabled="busy" @click="emit('share')">分享</button>
             <button type="button" class="btn" :disabled="busy" @click="emit('replan')">AI 重排</button>
             <button type="button" class="btn primary" :disabled="busy" @click="emit('export', 'PDF')">导出 PDF</button>
             <button type="button" class="btn" :disabled="busy" @click="emit('export', 'LONG_IMAGE')">长图</button>

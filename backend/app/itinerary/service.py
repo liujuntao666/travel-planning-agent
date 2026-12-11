@@ -230,6 +230,8 @@ def serialize_trip(db: Session, trip: Trip, version: TripVersion | None = None) 
     plan["id"] = trip.id
     plan["trip_no"] = trip.trip_no
     plan["status"] = trip.status
+    plan["archived_flag"] = trip.archived_flag
+    plan["archived_at"] = trip.archived_at.isoformat() if trip.archived_at else None
     plan["conversation_id"] = trip.conversation_id
     plan["version"] = {
         "id": version.id,

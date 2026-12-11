@@ -189,6 +189,8 @@ export interface Trip {
   id: number
   trip_no: string
   status?: number
+  archived_flag?: number
+  archived_at?: string | null
   conversation_id?: number | null
   trip: TripOverview
   days: TripDay[]
@@ -198,6 +200,28 @@ export interface Trip {
   valid_flag: boolean
   degrade_notes?: string[]
   version: VersionInfo
+}
+
+export interface TripSummary {
+  id: number
+  trip_no: string
+  title: string | null
+  origin_city: string | null
+  dest_cities: string | null
+  day_count: number
+  night_count: number | null
+  people_count: number | null
+  budget_total: number | null
+  budget_level: string | null
+  style_code: string
+  status: number | null
+  archived_flag: number | null
+  archived_at: string | null
+  degrade_flag: number | null
+  conversation_id: number | null
+  version_no: number | null
+  start_date: string | null
+  updated_at: string | null
 }
 
 export interface VersionCompare {
@@ -265,6 +289,53 @@ export interface PoiOption {
   category?: string | null
   ticket_price?: number
   suggest_duration_min?: number | null
+}
+
+export interface TipsItem {
+  id: number
+  tips_code: string
+  title: string
+  city: string | null
+  category: string | null
+  content: string | null
+  tags: string | null
+  source: string | null
+}
+
+export interface Dictionaries {
+  cities: string[]
+  styles: StyleOption[]
+  tips: Array<Pick<TipsItem, 'id' | 'tips_code' | 'title' | 'city' | 'category' | 'tags'>>
+  tips_categories: string[]
+}
+
+export interface PoiItem {
+  id: number
+  name: string
+  city: string
+  address: string | null
+  category: string | null
+  ticket_price: number
+  open_time_desc: string | null
+  booking_required: number | null
+  booking_advance_days: number | null
+  suggest_duration_min: number | null
+  rating: number | null
+  degrade_flag: number | null
+}
+
+export interface HotelItem {
+  id: number
+  name: string
+  city: string
+  address: string | null
+  hotel_type: string | null
+  star: number | null
+  score: number | null
+  price_min: number
+  price_max: number
+  room_type: string | null
+  available_rooms: number | null
 }
 
 export type StreamHandler = (event: string, data: Record<string, unknown>) => void

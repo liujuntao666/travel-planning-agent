@@ -9,7 +9,15 @@ import { auth } from '../stores/auth'
 const overview = ref<Overview | null>(null)
 const error = ref('')
 
-const canSeeOverview = computed(() => Boolean(auth.me?.is_admin))
+const canSeeOverview = computed(() => {
+  const me = auth.me
+  if (!me) return false
+  return (
+    me.is_admin ||
+    me.permissions.includes('rbac:role:list') ||
+    me.permissions.includes('system:log:read')
+  )
+})
 
 const stats = computed(() => {
   const data = overview.value
@@ -18,6 +26,15 @@ const stats = computed(() => {
     { label: '菜单', value: data?.menus ?? '-', hint: '动态菜单来源' },
     { label: '接口权限', value: data?.permissions ?? '-', hint: '接口级鉴权粒度' },
     { label: '账号', value: data?.users ?? '-', hint: '已注册用户' },
+    { label: '行程', value: data?.trips ?? '-', hint: `其中归档 ${data?.archived_trips ?? 0}` },
+    { label: '会话', value: data?.conversations ?? '-', hint: '累计规划会话' },
+    { label: '成功导出', value: data?.exports ?? '-', hint: 'PDF / 长图 / 长文' },
+    { label: '近 30 天活跃', value: data?.active_users_30d ?? '-', hint: '按最近登录统计' },
+    {
+      label: '工具降级率',
+      value: data ? `${data.tool_degrade_rate}%` : '-',
+      hint: `调用 ${data?.tool_calls ?? 0} 次 / 降级 ${data?.tool_degraded ?? 0} 次`,
+    },
   ]
 })
 
@@ -124,7 +141,7 @@ onMounted(loadOverview)
 <style scoped>
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 14px;
 }
 

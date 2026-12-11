@@ -12,11 +12,13 @@ from app.common.db import SessionLocal
 from app.common.logging import get_logger
 from app.common.security import hash_password
 from app.models import (
+    AgentPersona,
     Menu,
     Permission,
     Role,
     RoleMenu,
     RolePermission,
+    RouteTemplate,
     TagDict,
     User,
     UserRole,
@@ -63,6 +65,9 @@ MENUS = [
     ("admin_menus", "菜单管理", "admin", "/admin/menus", "menu", 2),
     ("admin_permissions", "接口权限", "admin", "/admin/permissions", "key", 3),
     ("admin_users", "用户授权", "admin", "/admin/users", "user", 4),
+    ("admin_logs", "工具日志", "admin", "/admin/logs", "log", 5),
+    ("admin_routes", "线路库", "admin", "/admin/routes", "map", 6),
+    ("admin_personas", "话术风格", "admin", "/admin/personas", "chat", 7),
 ]
 
 PERMISSIONS = [
@@ -88,6 +93,10 @@ PERMISSIONS = [
     ("rbac:permission:delete", "删除权限", "rbac", "DELETE", "/api/v1/admin/permissions/{id}"),
     ("rbac:user:list", "用户列表", "rbac", "GET", "/api/v1/admin/users"),
     ("rbac:user:grant", "用户授权", "rbac", "PUT", "/api/v1/admin/users/{id}/roles"),
+    ("ops:route:read", "查看线路库", "ops", "GET", "/api/v1/ops/routes"),
+    ("ops:route:write", "维护线路库", "ops", "POST", "/api/v1/ops/routes"),
+    ("ops:persona:read", "查看话术风格", "ops", "GET", "/api/v1/ops/personas"),
+    ("ops:persona:write", "维护话术风格", "ops", "POST", "/api/v1/ops/personas"),
 ]
 
 USER_PERMISSIONS = [
@@ -101,13 +110,13 @@ USER_PERMISSIONS = [
 
 ROLE_MENUS = {
     "ADMIN": [code for code, *_ in MENUS],
-    "OPERATOR": ["chat", "trips", "tips"],
+    "OPERATOR": ["chat", "trips", "tips", "admin", "admin_logs", "admin_routes"],
     "USER": ["chat", "trips", "tips"],
 }
 
 ROLE_PERMISSIONS = {
     "ADMIN": [code for code, *_ in PERMISSIONS],
-    "OPERATOR": USER_PERMISSIONS + ["system:log:read"],
+    "OPERATOR": USER_PERMISSIONS + ["system:log:read", "ops:route:read"],
     "USER": USER_PERMISSIONS,
 }
 
@@ -229,6 +238,41 @@ def _seed_tags(db: Session) -> int:
     return created
 
 
+def _seed_ops(db: Session) -> int:
+    """补齐线路库与话术风格示例配置，返回新增条数；已存在的编码不覆盖。"""
+    created = 0
+    route = db.scalar(select(RouteTemplate).where(RouteTemplate.route_code == "DL-LJ-5D"))
+    if not route:
+        db.add(RouteTemplate(
+            route_code="DL-LJ-5D",
+            title="大理丽江经典 5 日",
+            city="大理",
+            day_count=5,
+            tags="云南,古城,洱海,雪山",
+            summary="大理古城 + 洱海环线 + 丽江古城 + 玉龙雪山，适合首次到访云南。",
+            content=(
+                "Day1 大理古城；Day2 洱海生态廊道与喜洲古镇；"
+                "Day3 动车前往丽江；Day4 玉龙雪山一日；Day5 丽江古城返程。"
+            ),
+            status=1,
+            sort_no=10,
+        ))
+        created += 1
+    persona = db.scalar(select(AgentPersona).where(AgentPersona.persona_code == "CONSULTANT"))
+    if not persona:
+        db.add(AgentPersona(
+            persona_code="CONSULTANT",
+            persona_name="专业顾问",
+            tone="专业",
+            greeting="你好，我是你的旅行规划顾问，说说想去哪里、玩几天吧。",
+            system_prompt="你是专业旅行顾问，回答简洁、给具体建议，不编造价格与班次。",
+            status=1,
+            sort_no=10,
+        ))
+        created += 1
+    return created
+
+
 def seed_rbac() -> dict:
     """执行全部种子逻辑并返回统计；settings.seed_rbac 关闭时直接跳过。"""
     if not settings.seed_rbac:
@@ -269,6 +313,7 @@ def seed_rbac() -> dict:
             roles["USER"].id,
         )
         tags = _seed_tags(db)
+        ops = _seed_ops(db)
         db.commit()  # 整体一次提交，任一环节异常则全部回滚
 
     summary = {
@@ -276,6 +321,7 @@ def seed_rbac() -> dict:
         "menus": len(menus),
         "permissions": len(permissions),
         "tags": tags,
+        "ops": ops,
         "admin": settings.seed_admin_username,
         "demo": settings.seed_demo_username,
     }

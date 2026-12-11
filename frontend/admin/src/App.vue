@@ -5,8 +5,11 @@ import LoginView from './components/LoginView.vue'
 import MenuIcon from './components/MenuIcon.vue'
 import DashboardPage from './pages/DashboardPage.vue'
 import MenusPage from './pages/MenusPage.vue'
+import PersonasPage from './pages/PersonasPage.vue'
 import PermissionsPage from './pages/PermissionsPage.vue'
 import RolesPage from './pages/RolesPage.vue'
+import RoutesPage from './pages/RoutesPage.vue'
+import ToolLogsPage from './pages/ToolLogsPage.vue'
 import UsersPage from './pages/UsersPage.vue'
 import type { MenuNode } from './api/types'
 import { auth, logoutAccount, refreshMe, restoreSession } from './stores/auth'
@@ -50,7 +53,16 @@ function findMenu(menus: MenuNode[], path: string): MenuNode | null {
 
 function pickDefaultPath(): string {
   const menus = auth.me?.menus || []
-  const preferred = ['/admin', '/admin/roles', '/admin/menus', '/admin/permissions', '/admin/users']
+  const preferred = [
+    '/admin',
+    '/admin/roles',
+    '/admin/menus',
+    '/admin/permissions',
+    '/admin/users',
+    '/admin/logs',
+    '/admin/routes',
+    '/admin/personas',
+  ]
   for (const path of preferred) {
     if (findMenu(menus, path)) return path
   }
@@ -179,6 +191,9 @@ onMounted(async () => {
         <MenusPage v-else-if="activePath === '/admin/menus'" />
         <PermissionsPage v-else-if="activePath === '/admin/permissions'" />
         <UsersPage v-else-if="activePath === '/admin/users'" />
+        <ToolLogsPage v-else-if="activePath === '/admin/logs'" />
+        <RoutesPage v-else-if="activePath === '/admin/routes'" />
+        <PersonasPage v-else-if="activePath === '/admin/personas'" />
         <section v-else class="page placeholder">
           <h2>{{ activeTitle }}</h2>
           <p>

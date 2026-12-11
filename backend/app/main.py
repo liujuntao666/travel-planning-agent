@@ -14,7 +14,18 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from app.agent_core.llm import llm_client
-from app.api import admin, auth, chat, conversations, profile, resources, trips, users
+from app.api import (
+    admin,
+    auth,
+    chat,
+    conversations,
+    ops,
+    profile,
+    public,
+    resources,
+    trips,
+    users,
+)
 from app.common.auth_middleware import AuthMiddleware
 from app.common.config import settings
 from app.common.db import engine, init_db
@@ -153,6 +164,7 @@ settings.export_dir.mkdir(parents=True, exist_ok=True)
 app.mount(settings.static_mount, StaticFiles(directory=settings.export_dir), name="static")
 
 app.include_router(auth.router, prefix=settings.api_prefix)
+app.include_router(public.router, prefix=settings.api_prefix)
 app.include_router(admin.router, prefix=settings.api_prefix)
 app.include_router(users.router, prefix=settings.api_prefix)
 app.include_router(conversations.router, prefix=settings.api_prefix)
@@ -160,6 +172,7 @@ app.include_router(trips.router, prefix=settings.api_prefix)
 app.include_router(resources.router, prefix=settings.api_prefix)
 app.include_router(profile.router, prefix=settings.api_prefix)
 app.include_router(chat.router, prefix=settings.api_prefix)
+app.include_router(ops.router, prefix=settings.api_prefix)
 
 
 @app.get("/health")
