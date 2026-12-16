@@ -1,6 +1,8 @@
 import axios, { AxiosError, type AxiosRequestConfig } from 'axios'
 
-const RAW_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || 'http://127.0.0.1:8001/api/v1'
+// 默认走同源相对路径，由 Nginx 反代到后端；本地开发用 Vite 代理（见 vite.config.ts）。
+// 不在代码里写死 http://host:port，https 部署下才不会产生混合内容。
+const RAW_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || '/api/v1'
 
 export const API_BASE = RAW_BASE.replace(/\/+$/, '')
 export const API_ORIGIN = API_BASE.replace(/\/api\/v1$/, '')

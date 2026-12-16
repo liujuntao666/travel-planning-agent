@@ -3,6 +3,8 @@
 配套文档：[tech-sharing-plan.md](./tech-sharing-plan.md)、[defense-plan.md](./defense-plan.md)
 
 > 本清单用于 60 分钟技术分享彩排；期末答辩按评分表要求控制在 30 分钟，流程以 [defense-plan.md](./defense-plan.md) 为准。
+>
+> 演示入口：C 端 `https://localhost:8443`、管理端 `https://localhost:8444`（首次访问点「高级 → 继续前往」接受自签证书）。下面脚本里的 `http://localhost:8080` 是 HTTP 回退入口，保留它是为了让 PowerShell 脚本免证书校验直接跑通；两者访问的是同一套服务。
 
 ## 一、使用方式
 
@@ -18,7 +20,7 @@
 cd deploy
 docker compose up -d --build
 
-# 2. 环境自检（默认检查 http://localhost:8080）
+# 2. 环境自检（默认检查 HTTP 回退入口 http://localhost:8080；浏览器演示走 https://localhost:8443）
 powershell -NoProfile -ExecutionPolicy Bypass -File ..\docs\rehearsal\check-env.ps1 -BaseUrl http://localhost:8080 -TripId 1
 
 # 3. 生成彩排数据

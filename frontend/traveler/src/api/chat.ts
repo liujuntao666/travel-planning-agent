@@ -60,7 +60,11 @@ const MAX_RETRY_DELAY_MS = 30_000
  * 后端在握手阶段校验（JWT + Redis 会话 + 用户状态），不通过会直接拒绝升级。
  */
 function wsUrl(threadId: number, token: string): string {
-  const base = API_BASE.replace(/^http/i, 'ws')
+  // 同源部署时 API_BASE 是相对路径（/api/v1），浏览器原生 WebSocket 不接受相对地址，
+  // 必须按页面协议拼成 ws/wss 绝对地址：https 页面下直接用 http 拼 ws 会被判为混合内容。
+  const base = /^https?:\/\//i.test(API_BASE)
+    ? API_BASE.replace(/^http/i, 'ws')
+    : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${API_BASE.startsWith('/') ? API_BASE : `/${API_BASE}`}`
   return `${base}/chat/ws?token=${encodeURIComponent(token)}&thread_id=${threadId}`
 }
 

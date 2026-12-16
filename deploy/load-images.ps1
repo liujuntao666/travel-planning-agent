@@ -14,4 +14,5 @@ docker load -i deploy-images.tar
 Write-Host "[2/2] 启动服务..."
 docker compose up -d
 
-Write-Host "完成。前端：http://localhost:8080，接口文档：http://localhost:8001/docs"
+Write-Host "完成。C 端：https://localhost:8443 ，管理端：https://localhost:8444 （HTTP 回退 8080 / 8081），接口文档：http://localhost:8000/docs"
+Write-Host "首次访问 https 会提示自签证书，点「高级 -> 继续前往」即可。"

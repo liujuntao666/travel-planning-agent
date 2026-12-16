@@ -9,7 +9,7 @@
 - 顺序：休息结束后先讲 nginx，再讲消息队列，最后做前端联调演示与答疑。
 - 总时长：约 53 分钟分享 + 7 分钟答疑，共 60 分钟。
 - 形式：四人每人负责一个完整主题，都要讲代码并做一段可操作的前端或接口演示，避免只念 ppt。
-- 演示环境：`cd deploy && docker compose up -d --build`，前端 `http://localhost:8080`，接口文档 `http://localhost:8000/docs`。
+- 演示环境：`cd deploy && docker compose up -d --build`，C 端 `https://localhost:8443`、管理端 `https://localhost:8444`（HTTP 回退 8080 / 8081），接口文档 `http://localhost:8000/docs`。
 - 兜底方案：docker 无法启动时，用 `uvicorn app.main:app --port 8000` + `npm run dev` 本地演示，nginx 部分改用配置文件逐段讲解。
 
 ## 二、四人分工总表
@@ -27,7 +27,7 @@
 
 讲解内容：
 
-1. 浏览器只访问 `http://localhost:8080`，`/api/` 请求由 nginx 转发到 `http://backend:8000`。
+1. 浏览器只访问 `https://localhost:8443`（TLS 终止在 nginx），`/api/` 请求由 nginx 转发到 `http://backend:8000`；HTTP 8080 仍保留为回退入口。
 2. `proxy_set_header` 为什么要带 `Host`、`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto`。
 3. sse 为什么必须关闭缓冲：`proxy_buffering off`、`proxy_request_buffering off`，否则前端只能等整段文本生成完才显示。
 4. `proxy_read_timeout 3600s` 解决长连接被 nginx 提前断开的问题。
@@ -46,12 +46,12 @@
 
 演示步骤：
 
-1. 打开 `http://localhost:8080`，登录后发送一句「从杭州出发去云南玩 5 天，2 个人，预算 8000 元」。
-2. 打开开发者工具 network，确认请求地址是 `http://localhost:8080/api/v1/...`，状态 200，回复逐段出现。
-3. 执行 `docker exec travel-frontend nginx -T`，指出反向代理和静态资源配置都在容器里。
+1. 打开 `https://localhost:8443`（首次访问点「高级 → 继续前往」接受自签证书），登录后发送一句「从杭州出发去云南玩 5 天，2 个人，预算 8000 元」。
+2. 打开开发者工具 network，确认请求地址是 `https://localhost:8443/api/v1/...`，状态 200，回复逐段出现；聊天 WebSocket 是 `wss://`。
+3. 执行 `docker exec travel-frontend nginx -T`，指出反向代理、443 TLS 与静态资源配置都在容器里。
 4. 刷新首页，指出 `index.html` 是 `no-cache`，`assets/` 下文件是长缓存。
 5. 导出 pdf，打开 `/static/xxx.pdf`，说明文件由 nginx 直接返回；再下载一个已上传文件，说明 `X-Accel-Redirect`。
-6. 可选：`curl -I http://localhost:8080/assets/<某个文件>` 展示 `cache-control` 与 `gzip`。
+6. 可选：`curl.exe -k -I https://localhost:8443/assets/<某个文件>` 展示 `cache-control` 与 `gzip`。
 
 ### 同学二：消息队列基础与异步导出
 

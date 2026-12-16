@@ -46,8 +46,9 @@ def main() -> None:
     schema.setdefault("servers", []).extend(
         [
             {"url": "http://localhost:8001", "description": "后端直连（Docker 端口映射）"},
-            {"url": "http://localhost:8080", "description": "C 端前端 Nginx 代理"},
-            {"url": "http://localhost:8081", "description": "管理后台 Nginx 代理"},
+            {"url": "https://localhost:8443", "description": "C 端前端 Nginx（HTTPS，自签证书）"},
+            {"url": "http://localhost:8080", "description": "C 端前端 Nginx（HTTP 回退）"},
+            {"url": "https://localhost:8444", "description": "管理后台 Nginx（HTTPS，自签证书）"},
         ]
     )
     TARGET.parent.mkdir(parents=True, exist_ok=True)

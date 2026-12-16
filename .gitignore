@@ -18,6 +18,11 @@ dist/
 .env
 .env.local
 *.pem
+# 自签证书（TLS）：运行期生成在容器命名卷里，任何落到工作区的证书/私钥都禁止入库
+*.crt
+*.key
+certs/
+deploy/certs/
 
 # IDE / OS
 .idea/

@@ -43,15 +43,20 @@ travel-planning-agent/
 ## 快速开始（Docker，推荐）
 
 ```bash
-cd deploy
-cp .env.example .env      # 按需填入 LLM_API_KEY，不填也能完整演示
+git clone <仓库地址> && cd travel-planning-agent/deploy
 docker compose up -d --build
 ```
 
-- 前端：http://localhost:8080
-- 接口文档：http://localhost:8001/docs
-- 健康检查：http://localhost:8001/health
+- C 端（推荐）：https://localhost:8443
+- 管理端（推荐）：https://localhost:8444
+- HTTP 回退：http://localhost:8080（C 端）、http://localhost:8081（管理端）
+- 接口文档：http://localhost:8000/docs
+- 健康检查：http://localhost:8000/health
+- 演示账号：全新初始化时由 `deploy/mysql/init/02_init_data.sql` 预置，管理端 `admin / 123456`、游客端 `traveler / 123456`（答辩机现网已改为 `Admin@123456` / `Traveler@123456`，以实际库为准）
 - MySQL 首次启动自动执行 `deploy/mysql/init/01_schema.sql` 与 `02_init_data.sql`
+- HTTPS 证书由前端容器启动时自动签发（自签，SAN `localhost`/`127.0.0.1`），首次访问点一次「高级 → 继续前往」即可
+- 端口冲突或需要填 `LLM_API_KEY` 时：`cp .env.example .env`，只改 `.env` 里的端口/密钥，再 `docker compose up -d`
+- 停止：`docker compose down`（保留数据）；`docker compose down -v` 清库重来
 
 离线答辩机可先导出/导入镜像：
 
@@ -78,7 +83,7 @@ npm install
 npm run dev
 ```
 
-前端默认请求 `http://127.0.0.1:8001/api/v1`，可通过 `VITE_API_BASE` 覆盖；容器内构建默认 `/api/v1`，由 Nginx 反向代理到后端。
+前端默认走同源相对路径 `/api/v1`：容器内由 Nginx 反代到后端，本地开发由 Vite 代理到 `http://127.0.0.1:8001`（[vite.config.ts](frontend/traveler/vite.config.ts)），需要指向其他后端时再用 `VITE_API_BASE` 覆盖。
 
 ## 核心接口
 

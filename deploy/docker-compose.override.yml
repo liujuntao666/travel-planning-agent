@@ -1,6 +1,4 @@
-# 本机 8000 端口被打印服务 CLodopPrint32 占用，后端改映射到 8001
-# 仅在本地生效，删除本文件即恢复默认 8000
-services:
-  backend:
-    ports: !override
-      - "8001:8000"
+# 端口等本地差异已统一收敛到 deploy/.env（BACKEND_PORT / MYSQL_PORT / REDIS_PORT /
+# TRAVELER_HTTP_PORT / TRAVELER_HTTPS_PORT / ADMIN_HTTP_PORT / ADMIN_HTTPS_PORT），
+# 本文件不再做任何覆盖，保留为空文件只为兼容旧文档里的显式 -f 引用。
+services: {}

@@ -11,6 +11,12 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5174,
       strictPort: false,
+      // 本地开发也走相对路径 /api，由这里代理到本机后端
+      proxy: {
+        '/api': { target: 'http://127.0.0.1:8001', changeOrigin: true },
+        '/static': { target: 'http://127.0.0.1:8001', changeOrigin: true },
+        '/health': { target: 'http://127.0.0.1:8001', changeOrigin: true },
+      },
     },
   }
 })

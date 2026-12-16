@@ -1,7 +1,9 @@
 // 管理后台的 HTTP 封装：统一 baseURL、Bearer 注入、幂等键与错误归一化。
 // 这里用 fetch 而非 Axios，没有拦截器概念，所有横切逻辑都集中在 request 内完成。
 // 关键约束：401 只清 token 并通知 auth store，不在此处跳转；分页统一用 page/page_size。
-const RAW_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || 'http://127.0.0.1:8001/api/v1'
+// 默认走同源相对路径，由 Nginx 反代到后端；本地开发用 Vite 代理（见 vite.config.ts）。
+// 不在代码里写死 http://host:port，https 部署下才不会产生混合内容。
+const RAW_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || '/api/v1'
 
 // 去掉尾部斜杠，避免与 path 拼出双斜杠或被反向代理规则判为不同路径。
 export const API_BASE = RAW_BASE.replace(/\/+$/, '')
