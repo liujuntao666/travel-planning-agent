@@ -11,6 +11,9 @@ import type {
   HotelItem,
   PoiItem,
   PoiOption,
+  SearchItem,
+  SearchResult,
+  SearchStatus,
   StreamHandler,
   StyleOption,
   TipsItem,
@@ -376,6 +379,14 @@ export const api = {
         page_size: params.pageSize || 20,
       },
     }),
+
+  // 全文搜索：ES 不可用时后端自动降级为数据库 LIKE，degraded 标记当前数据源。
+  search: (keyword: string, type?: SearchItem['type']) =>
+    request<SearchResult>('/search', {
+      params: { keyword, type: type || undefined, page: 1, page_size: 20 },
+    }),
+
+  searchStatus: () => request<SearchStatus>('/search/status'),
 
   // POI 搜索取前 100 条；空字符串转成 undefined，让 http 层把该参数从 query 中剔除。
   pois: async (city?: string, keyword?: string) => {

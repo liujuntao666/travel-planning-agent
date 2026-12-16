@@ -36,6 +36,27 @@ services:
       timeout: 3s
       retries: 20
 
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
+    container_name: travel-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
   kafka:
     image: apache/kafka:3.9.0
     container_name: travel-kafka
@@ -78,6 +99,9 @@ services:
         required: false
     environment:
       DATABASE_URL: mysql+pymysql://travel:${MYSQL_PASSWORD:-travel_dev}@mysql:3306/travel_planning?charset=utf8mb4
+      ELASTICSEARCH_URL: ${ELASTICSEARCH_URL:-http://elasticsearch:9200}
+      SEARCH_BACKEND: ${SEARCH_BACKEND:-auto}
+      SEARCH_REINDEX_INTERVAL_MIN: ${SEARCH_REINDEX_INTERVAL_MIN:-10}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
@@ -87,6 +111,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      elasticsearch:
+        condition: service_started
 
   frontend:
     build:
@@ -126,3 +152,4 @@ volumes:
   kafka-data:
   traveler-tls:
   admin-tls:
+  es-data:

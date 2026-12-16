@@ -6,6 +6,40 @@
 连接注册表与消息扇出都在进程内完成，因此只能单 worker 部署；
 多实例需换 Redis Pub/Sub 或消息队列，这一点在下面的 CONNECTIONS 处再说明。
 """
+# ══════════════════════════════════════════════════════════════════
+# 【答辩讲解 · 实时聊天与 WebSocket】
+#
+# 普通 HTTP 是一次请求、一次响应，问完就结束。
+# WebSocket 先发一个 HTTP 请求申请升级协议，服务端同意后，
+# 浏览器和后端之间留下一条双向通道，双方都能主动推消息。
+# 为什么不用 SSE？SSE 是服务端到浏览器的单向推送，
+# 我们系统里 AI 生成行程确实用的 SSE；但人工聊天要双向，
+# 而且要在线状态、已读，所以用 WebSocket。
+# 代价是心跳、重连、序号这些都要自己做。
+#
+# 一条消息怎么做到不丢不重：
+# 1. 连接先握手鉴权：JWT、Redis 会话、用户状态三道都检查通过，才 accept。
+# 2. 客户端生成 client_id 作为幂等键，服务端先查它有没有落过库，
+#    有就直接回原来的 ACK。
+# 3. 没有的话，用 Redis 的 INCR 给这条消息发一个会话内递增的序号 seq，
+#    写进数据库，先落库再回 ACK。客户端收到 ACK 才删掉本地待发队列。
+# 4. 客户端 3 秒没收到 ACK，就带着同一个 client_id 重发；
+#    数据库对 client_id 有唯一约束，重复提交会被拦下来，不会出现两条。
+# 5. 断线重连：客户端带 last_seq 发 sync，只拉之后的消息；
+#    顺序是先补历史，再重发未确认消息。
+#
+# 边界：连接注册表和广播都在一个进程内，所以目前单 worker 部署没问题，
+# 多实例要换 Redis Pub/Sub，这也是我们下一步的改造点。
+# ══════════════════════════════════════════════════════════════════
+# ── 讲稿对应关系（答辩时按"讲稿第几页"找代码）─────────────────────
+#   第 2 页 · WebSocket 是什么           → chat_socket（连接主循环）
+#   第 3 页 第1点 · 握手鉴权              → _load_user
+#   第 3 页 第2点 · client_id 幂等去重     → _handle_send
+#   第 3 页 第3点 · Redis 发 seq / 先落库再 ACK → _next_seq、_handle_send
+#   第 3 页 第5点 · 断线补消息（sync）      → _handle_sync
+#   第 6 页 · 边界（单 worker / 进程内连接表） → CONNECTIONS、THREAD_SUBS
+#   前端对应的部分在 frontend/traveler/src/api/chat.ts
+# ────────────────────────────────────────────────────────────────
 import asyncio
 import json
 from datetime import datetime
@@ -32,6 +66,7 @@ log = get_logger(__name__)
 # 在线状态 TTL：客户端约每 30s 心跳续期，超过 90s 没续期即视为僵尸连接自动过期
 ONLINE_TTL_S = 90
 GATEWAY_ID = "local"
+# 讲稿：第6页 边界（连接表在进程内，所以目前只能单 worker；多实例要 Redis Pub/Sub）
 # user_id -> 该用户当前所有连接（多端并存）
 # 注意：这是进程内字典，多 worker 之间不共享，扇出也只覆盖本进程内的连接
 CONNECTIONS: dict[int, set[WebSocket]] = {}
@@ -175,6 +210,7 @@ def mark_read(
     return {"message": "ok", "updated": len(rows)}
 
 
+# 讲稿：第3页 第3点（Redis INCR 发 seq）
 def _next_seq(thread_id: int, db: Session) -> int:
     # 用 Redis INCR 做会话级发号，保证同一会话内 seq 单调递增；DB 不负责发号
     client = get_redis()
@@ -192,6 +228,7 @@ def _next_seq(thread_id: int, db: Session) -> int:
     return seq
 
 
+# 讲稿：第3页 第1点（握手鉴权：JWT + Redis 会话 + 用户状态）
 def _load_user(token: str) -> User | None:
     # WebSocket 握手鉴权：JWT 有效性 + Redis 会话存在 + 用户未删除/未禁用，任一不满足即拒绝
     try:
@@ -308,6 +345,7 @@ async def _auto_reply(thread_id: int, user_text: str) -> None:
     await _broadcast(thread_id, {"type": "message", "message": payload})
 
 
+# 讲稿：第3页 第2、3点（client_id 去重；先落库再 ACK）
 async def _handle_send(ws: WebSocket, user: User, thread_id: int, payload: dict) -> None:
     content = (payload.get("content") or "").strip()
     client_id = (payload.get("client_id") or "").strip() or None
@@ -383,6 +421,7 @@ async def _handle_send(ws: WebSocket, user: User, thread_id: int, payload: dict)
         asyncio.create_task(_auto_reply(thread_id, content))
 
 
+# 讲稿：第3页 第5点（断线重连后按 last_seq 补消息）
 async def _handle_sync(ws: WebSocket, thread_id: int, after_seq: int) -> None:
     # 断线重连后按 last_seq 增量补拉，单次最多 500 条，更多的让客户端再发一次 sync
     with SessionLocal() as db:
@@ -423,6 +462,7 @@ async def _handle_read(ws: WebSocket, user: User, thread_id: int, seq: int) -> N
     await _broadcast(thread_id, {"type": "read", "seq": seq}, exclude=ws)
 
 
+# 讲稿：第2页（WebSocket 连接主循环）+ 第3页 第1点（握手鉴权在这里调用）
 @router.websocket("/ws")
 async def chat_socket(
     websocket: WebSocket,

@@ -3,6 +3,26 @@
 分片按偏移写入同一个 .part 文件，服务端只记录已上传下标；
 因此分片乱序到达不会影响重组，重复上传同一分片也是幂等覆盖。
 """
+# ══════════════════════════════════════════════════════════════════
+# 【答辩讲解 · 文件分片与断点续传】
+# 大文件切成片，分四步：
+# 1. 初始化：客户端报文件大小和整个文件的指纹（sha256）；服务端先看有没有
+#    已完成的相同文件，有就秒传；再看有没有未完成的同名同大小会话，有就续传，
+#    并告诉你已经传了哪几片、还缺哪几片。
+# 2. 传分片：按 index × chunk_size 定位，直接写进同一个 .part 文件；
+#    服务端只记录已上传的下标，所以乱序到达没关系，重复传同一片是覆盖。
+# 3. 查询状态：返回已传和缺失的分片，断点信息就在这条数据库记录里。
+# 4. 合并：检查缺片 → 算整个文件的 sha256 校验 → 原子改名成正式文件。
+# 下载用 HTTP Range，返回 206 和 Content-Range，不合法范围返回 416。
+# ══════════════════════════════════════════════════════════════════
+# ── 讲稿对应关系（答辩时按"讲稿第几页"找代码）─────────────────────
+#   第 4 页 第1点 · 初始化（秒传 / 续传） → init_upload
+#   第 4 页 第2点 · 传分片               → upload_chunk
+#   第 4 页 第3点 · 查询状态             → file_meta
+#   第 4 页 第4点 · 合并                 → complete_upload
+#   第 4 页 · 下载（Range / 206 / 416）   → download
+#   前端界面：frontend/traveler/src/components/FileUploadPanel.vue
+# ────────────────────────────────────────────────────────────────
 import hashlib
 import json
 import os
@@ -98,6 +118,7 @@ def _iter_range(path: Path, start: int, length: int, block_size: int = 256 * 102
             yield data
 
 
+# 讲稿：第4页 第1点（初始化：有相同指纹就秒传，有未完成记录就续传）
 @router.post("", dependencies=WRITE)
 def init_upload(
     payload: FileInitIn,
@@ -159,6 +180,7 @@ def init_upload(
     return {**_file_dict(row, set()), "completed": False, "instant": False}
 
 
+# 讲稿：第4页 第2点（传分片：按 index×chunk_size 偏移写入，重复上传即覆盖）
 @router.put("/{file_id}/chunks/{index}", dependencies=WRITE)
 async def upload_chunk(
     file_id: str,
@@ -197,6 +219,7 @@ async def upload_chunk(
     }
 
 
+# 讲稿：第4页 第3点（查询已传 / 缺失的分片）
 @router.get("/{file_id}", dependencies=READ)
 def file_meta(
     file_id: str,
@@ -207,6 +230,7 @@ def file_meta(
     return _file_dict(_get_owned_file(db, file_id, current))
 
 
+# 讲稿：第4页 第4点（合并：缺片检查、整文件 sha256、原子改名）
 @router.post("/{file_id}/complete", dependencies=WRITE)
 def complete_upload(
     file_id: str,
@@ -237,6 +261,7 @@ def complete_upload(
     return _file_dict(row)
 
 
+# 讲稿：第4页 下载（HTTP Range，返回 206 和 Content-Range，不合法返回 416）
 @router.get("/{file_id}/download", dependencies=READ)
 def download(
     file_id: str,
