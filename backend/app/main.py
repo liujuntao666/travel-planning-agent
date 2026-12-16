@@ -4,6 +4,7 @@
 中间件按 幂等 -> 鉴权 -> CORS 注册，Starlette 中后注册者位于外层，
 所以真实请求流向是 CORS -> 鉴权 -> 幂等 -> 路由。
 """
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -24,6 +25,7 @@ from app.api import (
     profile,
     public,
     resources,
+    search,
     trips,
     users,
 )
@@ -38,6 +40,7 @@ from app.common.redis_client import cache_stats, redis_backend
 from app.common.request_log import RequestLogMiddleware
 from app.common.scheduler import shutdown_scheduler, start_scheduler
 from app.common.seed import seed_rbac
+from app.search.service import refresh_search_index_with_retry
 
 
 @asynccontextmanager
@@ -49,6 +52,10 @@ async def lifespan(_: FastAPI):
     init_db()
     seed_rbac()  # 只补齐缺失记录，不覆盖线上已调整的权限配置
     start_scheduler()  # 每日标签刷新与过期导出清理；多实例时只在一个实例开启
+    search_task = None
+    if settings.elasticsearch_url and settings.search_backend != "db":
+        # ES 容器可能比后端晚就绪，放到后台线程重试，不阻塞应用启动。
+        search_task = asyncio.create_task(asyncio.to_thread(refresh_search_index_with_retry))
     if settings.event_pipeline_enabled:
         await start_consumer()  # 无 Kafka/Redis Stream 时内部自动跳过，不影响主流程
     try:
@@ -56,6 +63,8 @@ async def lifespan(_: FastAPI):
     finally:
         await stop_consumer()
         shutdown_scheduler()
+        if search_task is not None and not search_task.done():
+            search_task.cancel()
 
 
 app = FastAPI(
@@ -173,6 +182,7 @@ app.include_router(conversations.router, prefix=settings.api_prefix)
 app.include_router(trips.router, prefix=settings.api_prefix)
 app.include_router(files.router, prefix=settings.api_prefix)
 app.include_router(resources.router, prefix=settings.api_prefix)
+app.include_router(search.router, prefix=settings.api_prefix)
 app.include_router(profile.router, prefix=settings.api_prefix)
 app.include_router(chat.router, prefix=settings.api_prefix)
 app.include_router(ops.router, prefix=settings.api_prefix)

@@ -5,6 +5,7 @@ import ChatWidget from './components/ChatWidget.vue'
 import ExplorePanel from './components/ExplorePanel.vue'
 import FileUploadPanel from './components/FileUploadPanel.vue'
 import ProfilePanel from './components/ProfilePanel.vue'
+import SearchPanel from './components/SearchPanel.vue'
 import SharedTripView from './components/SharedTripView.vue'
 import TipsPanel from './components/TipsPanel.vue'
 import TripListPanel from './components/TripListPanel.vue'
@@ -83,6 +84,7 @@ const activeId = ref<number | null>(null)
 const tripListOpen = ref(false)
 const tipsOpen = ref(false)
 const exploreOpen = ref(false)
+const searchOpen = ref(false)
 const filesOpen = ref(false)
 const trips = ref<TripSummary[]>([])
 const tripsLoading = ref(false)
@@ -987,6 +989,9 @@ onMounted(async () => {
         <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="openExplore">
           景点酒店
         </button>
+        <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="searchOpen = true">
+          搜索资源
+        </button>
         <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="openFiles">
           文件上传
         </button>
@@ -1105,6 +1110,8 @@ onMounted(async () => {
       <TipsPanel v-if="tipsOpen" @close="tipsOpen = false" />
 
       <ExplorePanel v-if="exploreOpen" @close="exploreOpen = false" />
+
+      <SearchPanel v-if="searchOpen" @close="searchOpen = false" />
 
       <FileUploadPanel v-if="filesOpen" @close="filesOpen = false" />
 

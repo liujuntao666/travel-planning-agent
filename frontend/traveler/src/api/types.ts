@@ -354,4 +354,37 @@ export interface UploadMeta {
   instant?: boolean
 }
 
+export interface SearchItem {
+  type: 'poi' | 'hotel' | 'restaurant' | 'tips'
+  type_label: string
+  id: number
+  code?: string | null
+  name: string
+  city?: string | null
+  category?: string | null
+  summary?: string | null
+  price?: number | null
+  rating?: number | null
+  score?: number | null
+}
+
+export interface SearchResult {
+  items: SearchItem[]
+  total: number
+  backend: 'es' | 'db' | string
+  degraded: boolean
+  took_ms: number
+  page: number
+  page_size: number
+}
+
+export interface SearchStatus {
+  backend: 'es' | 'db' | string
+  available: boolean
+  index: string
+  docs: number
+  enabled: boolean
+  error?: string
+}
+
 export type StreamHandler = (event: string, data: Record<string, unknown>) => void
