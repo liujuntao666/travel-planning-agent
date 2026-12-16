@@ -33,11 +33,14 @@ from app.models import (
     Role,
     RoleMenu,
     RolePermission,
+    TagDict,
     ToolCallLog,
     Trip,
     TripExport,
     User,
+    UserEvent,
     UserRole,
+    UserTag,
 )
 from app.schemas.admin import (
     MenuCreateIn,
@@ -235,6 +238,106 @@ def trend(
             "tool_calls": tool_calls.get(day, 0),
         })
     return {"days": days, "items": items}
+
+
+@router.get("/events", dependencies=[Depends(_overview_guard)])
+def event_stats(
+    days: int = Query(7, ge=1, le=30),
+    db: Session = Depends(get_db),
+) -> dict:
+    """行为事件量：按天 × 事件类型聚合 t_user_event，供大屏堆叠柱状图使用。
+
+    与 overview/trend 共用 _overview_guard，返回按天补齐的 items，
+    前端不需要自己补零；types 给出区间内的事件类型总量与排序，作为图例来源。
+    """
+    start = date.today() - timedelta(days=days - 1)
+    since = datetime.combine(start, time.min)
+    rows = db.execute(
+        select(func.date(UserEvent.created_at), UserEvent.event_type, func.count())
+        .where(UserEvent.deleted == 0, UserEvent.created_at >= since)
+        .group_by(func.date(UserEvent.created_at), UserEvent.event_type)
+    ).all()
+
+    # 先摊平成 {日期: {类型: 次数}}，再按天回填，避免前端处理稀疏结果
+    counts: dict[str, dict[str, int]] = {}
+    totals: dict[str, int] = {}
+    for day, event_type, count in rows:
+        counts.setdefault(str(day), {})[event_type] = count
+        totals[event_type] = totals.get(event_type, 0) + count
+
+    items = []
+    for offset in range(days):
+        day = (start + timedelta(days=offset)).isoformat()
+        per_type = counts.get(day, {})
+        items.append({"date": day, "total": sum(per_type.values()), "counts": per_type})
+    types = [
+        {"event_type": event_type, "count": count}
+        for event_type, count in sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    return {"days": days, "total": sum(totals.values()), "types": types, "items": items}
+
+
+@router.get("/tags", dependencies=[Depends(_overview_guard)])
+def tag_distribution(db: Session = Depends(get_db)) -> dict:
+    """标签分布：按标签维度（t_tag_dict.category）聚合命中人数与占比。
+
+    同一用户在同一维度可能命中多个标签，因此维度命中人数必须按 distinct 用户去重，
+    不能用标签命中数直接相加；占比的分母统一取未删除用户总数。
+    """
+    valid = (UserTag.deleted == 0, TagDict.deleted == 0, TagDict.status == 1)
+    total_users = db.scalar(
+        select(func.count()).select_from(User).where(User.deleted == 0)
+    ) or 0
+    tagged_users = db.scalar(
+        select(func.count(func.distinct(UserTag.user_id)))
+        .select_from(UserTag)
+        .join(TagDict, TagDict.tag_code == UserTag.tag_code)
+        .where(*valid)
+    ) or 0
+    dim_rows = db.execute(
+        select(TagDict.category, func.count(func.distinct(UserTag.user_id)))
+        .select_from(UserTag)
+        .join(TagDict, TagDict.tag_code == UserTag.tag_code)
+        .where(*valid)
+        .group_by(TagDict.category)
+    ).all()
+    tag_rows = db.execute(
+        select(
+            TagDict.category,
+            TagDict.tag_code,
+            TagDict.tag_name,
+            func.count(func.distinct(UserTag.user_id)),
+        )
+        .select_from(UserTag)
+        .join(TagDict, TagDict.tag_code == UserTag.tag_code)
+        .where(*valid)
+        .group_by(TagDict.category, TagDict.tag_code, TagDict.tag_name)
+        .order_by(func.count(func.distinct(UserTag.user_id)).desc(), TagDict.sort_no)
+    ).all()
+
+    def ratio(hits: int) -> float:
+        return round(hits / total_users * 100, 2) if total_users else 0.0
+
+    tags_by_dim: dict[str, list[dict]] = {}
+    for category, tag_code, tag_name, hits in tag_rows:
+        tags_by_dim.setdefault(category, []).append(
+            {"tag_code": tag_code, "tag_name": tag_name, "users": hits, "ratio": ratio(hits)}
+        )
+    dimensions = [
+        {
+            "dimension": category,
+            "users": hits,
+            "ratio": ratio(hits),
+            "tags": tags_by_dim.get(category, []),
+        }
+        for category, hits in sorted(dim_rows, key=lambda row: (-row[1], row[0]))
+    ]
+    return {
+        "total_users": total_users,
+        "tagged_users": tagged_users,
+        "tagged_ratio": ratio(tagged_users),
+        "dimensions": dimensions,
+    }
 
 
 # ------------------------------------------------------------------ 角色

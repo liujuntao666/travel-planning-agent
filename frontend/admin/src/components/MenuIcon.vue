@@ -52,6 +52,14 @@ defineProps<{ name: string | null }>()
       stroke-linecap="round"
     />
     <path
+      v-else-if="name === 'chart'"
+      d="M4 4v16h16 M8 17v-5 M12.5 17V8 M17 17v-3"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.7"
+      stroke-linecap="round"
+    />
+    <path
       v-else-if="name === 'key'"
       d="M14 10a4 4 0 1 0-3.5 4L9 16H6v3H3v-3l6.5-6.5A4 4 0 0 1 14 10z"
       fill="none"

@@ -61,6 +61,7 @@ MENUS = [
     ("trips", "我的行程", None, "/trips", "map", 2),
     ("tips", "出行锦囊", None, "/tips", "book", 3),
     ("admin", "系统管理", None, "/admin", "shield", 9),
+    ("admin_screen", "数据大屏", "admin", "/admin/screen", "chart", 0),
     ("admin_roles", "角色权限", "admin", "/admin/roles", "users", 1),
     ("admin_menus", "菜单管理", "admin", "/admin/menus", "menu", 2),
     ("admin_permissions", "接口权限", "admin", "/admin/permissions", "key", 3),

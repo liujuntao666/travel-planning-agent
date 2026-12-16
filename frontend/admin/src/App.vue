@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import LoginView from './components/LoginView.vue'
 import MenuIcon from './components/MenuIcon.vue'
 import DashboardPage from './pages/DashboardPage.vue'
+import DataScreenPage from './pages/DataScreenPage.vue'
 import MenusPage from './pages/MenusPage.vue'
 import PersonasPage from './pages/PersonasPage.vue'
 import PermissionsPage from './pages/PermissionsPage.vue'
@@ -103,7 +104,10 @@ async function handleLogout() {
 
 onMounted(async () => {
   await restoreSession()
-  if (auth.me) activePath.value = pickDefaultPath()
+  if (!auth.me) return
+  // 支持直接访问菜单路径（例如投屏时打开 /admin/screen），无效路径回落到默认页
+  const deepLink = window.location.pathname
+  activePath.value = findMenu(consoleMenus.value, deepLink) ? deepLink : pickDefaultPath()
 })
 </script>
 
@@ -185,8 +189,9 @@ onMounted(async () => {
         </div>
       </header>
 
-      <div class="console-body">
+      <div class="console-body" :class="{ 'body-flush': activePath === '/admin/screen' }">
         <DashboardPage v-if="activePath === '/admin'" />
+        <DataScreenPage v-else-if="activePath === '/admin/screen'" />
         <RolesPage v-else-if="activePath === '/admin/roles'" />
         <MenusPage v-else-if="activePath === '/admin/menus'" />
         <PermissionsPage v-else-if="activePath === '/admin/permissions'" />
@@ -476,8 +481,18 @@ onMounted(async () => {
 
 .console-body {
   flex: 1;
+  min-height: 0;
   padding: 22px 26px 34px;
   overflow-y: auto;
+}
+
+/* 大屏页（16:9 横屏）高度必须完全由 flex 分配：
+   auto 网格行会被内容撑到 100vh + 1px，从而整页出现滚动条。 */
+@media (min-width: 1181px) and (min-aspect-ratio: 4/3) {
+  .console-body.body-flush {
+    flex: 1 1 0;
+    height: 0;
+  }
 }
 
 .placeholder {

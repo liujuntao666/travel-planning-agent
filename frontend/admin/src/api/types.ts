@@ -137,6 +137,45 @@ export interface TrendResponse {
   items: TrendPoint[]
 }
 
+export interface EventTypeCount {
+  event_type: string
+  count: number
+}
+
+export interface EventStatsPoint {
+  date: string
+  total: number
+  counts: Record<string, number>
+}
+
+export interface EventStats {
+  days: number
+  total: number
+  types: EventTypeCount[]
+  items: EventStatsPoint[]
+}
+
+export interface TagHit {
+  tag_code: string
+  tag_name: string
+  users: number
+  ratio: number
+}
+
+export interface TagDimension {
+  dimension: string
+  users: number
+  ratio: number
+  tags: TagHit[]
+}
+
+export interface TagDistribution {
+  total_users: number
+  tagged_users: number
+  tagged_ratio: number
+  dimensions: TagDimension[]
+}
+
 export interface ToolCallLog {
   id: number
   call_id: string | null
