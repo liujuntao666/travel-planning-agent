@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     ai_chat_enabled: bool = True
     ai_chat_timeout_s: float = 12.0
 
+    # 全文搜索：ES 可用时走 Elasticsearch，未配置/不可用时自动降级为数据库 LIKE
+    # docker compose 会注入 ELASTICSEARCH_URL=http://elasticsearch:9200
+    elasticsearch_url: str = ""
+    elasticsearch_index: str = "travel_resources"
+    elasticsearch_timeout_s: float = 3.0
+    search_backend: str = "auto"  # auto / es / db
+    search_reindex_interval_min: int = 10
+
     # 外部工具
     tool_timeout_ms: int = 5000
     tool_offline: bool = False  # 置 true 可做故障注入演练（NFR-05）

@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy import and_, func, select
 
 from app.common.config import settings
@@ -12,6 +13,7 @@ from app.common.logging import get_logger
 from app.common.notify import send_trip_reminder, smtp_ready
 from app.models import Trip, TripDay, TripExport, TripVersion, User
 from app.profile.service import refresh_user_tags
+from app.search.service import refresh_search_index
 
 log = get_logger(__name__)
 _scheduler: AsyncIOScheduler | None = None
@@ -241,6 +243,15 @@ def start_scheduler() -> None:
             _send_trip_reminders_daily,
             CronTrigger.from_crontab(reminder_cron),
             id="daily_trip_reminder",
+            max_instances=1,
+            coalesce=True,
+        )
+    # ES 索引周期重建：资源表变化不频繁，全量重建比逐条双写更简单可靠。
+    if settings.elasticsearch_url and settings.search_backend != "db":
+        scheduler.add_job(
+            refresh_search_index,
+            IntervalTrigger(minutes=max(1, settings.search_reindex_interval_min)),
+            id="search_reindex",
             max_instances=1,
             coalesce=True,
         )
