@@ -1,5 +1,18 @@
 """文件分片上传、合并、批量上传与下载的工具函数。"""
 
+# ══════════════════════════════════════════════════════════════════
+# 【答辩讲解 · 文件分片与断点续传】
+# 这里是分片上传的核心实现：
+#   每片单独保存、单独校验，最后按顺序合并；
+#   上传进度和断点都记录在数据库里，所以刷新页面或换设备也能续传。
+# ══════════════════════════════════════════════════════════════════
+# ── 讲稿对应关系（答辩时按"讲稿第几页"找代码）─────────────────────
+#   第 4 页 第1点 · 初始化（秒传 / 续传） → init_upload
+#   第 4 页 第2点 · 传分片               → save_chunk
+#   第 4 页 第3点 · 查询状态             → upload_status
+#   第 4 页 第4点 · 合并                 → complete_upload
+#   第 4 页 · 下载（Range 解析）          → parse_range、iter_file
+# ────────────────────────────────────────────────────────────────
 import hashlib
 import math
 import mimetypes
@@ -65,6 +78,7 @@ def content_disposition(name: str) -> str:
     return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name)}"
 
 
+# 讲稿：第4页 第1点（有相同指纹 → 秒传；有未完成会话 → 续传）
 def init_upload(db: Session, name: str, size: int, file_hash: str,
                 chunk_size: int, owner_id: int) -> dict:
     name = safe_name(name)
@@ -117,6 +131,7 @@ def init_upload(db: Session, name: str, size: int, file_hash: str,
     }
 
 
+# 讲稿：第4页 第2点（每片独立存成 {index}.part，到达顺序无所谓）
 async def save_chunk(db: Session, upload_id: str, index: int,
                      stream: AsyncIterator[bytes], declared_hash: str,
                      owner_id: int | None = None) -> dict:
@@ -171,6 +186,7 @@ async def save_chunk(db: Session, upload_id: str, index: int,
     return {"index": index, "received": written, "uploaded_count": count}
 
 
+# 讲稿：第4页 第3点（返回已传 / 缺失的片，断点信息就在这两张表里）
 def upload_status(db: Session, upload_id: str, owner_id: int | None = None) -> dict:
     session = db.scalar(select(UploadSession).where(UploadSession.upload_id == upload_id))
     if session is None:
@@ -195,6 +211,7 @@ def upload_status(db: Session, upload_id: str, owner_id: int | None = None) -> d
     }
 
 
+# 讲稿：第4页 第4点（检查缺片、复核每片哈希、抢占"合并中"、按序号拼接、整文件指纹）
 def complete_upload(db: Session, upload_id: str, file_hash: str | None,
                     owner_id: int | None = None) -> dict:
     session = db.scalar(select(UploadSession).where(UploadSession.upload_id == upload_id))
@@ -347,6 +364,7 @@ def delete_file(db: Session, file_id: int, owner_id: int | None = None) -> dict:
     return {"file_id": file_id, "deleted": True}
 
 
+# 讲稿：第4页 下载（Range 头解析；返回 206 时只读 start..end 这一段）
 def parse_range(value: str | None, size: int):
     """返回 None、'invalid' 或 (start, end)（闭区间）。"""
     if not value:

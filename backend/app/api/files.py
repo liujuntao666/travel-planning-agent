@@ -1,3 +1,22 @@
+# ══════════════════════════════════════════════════════════════════
+# 【答辩讲解 · 文件分片与断点续传】
+# 大文件切成片，分四步：
+# 1. 初始化：客户端报文件大小和整个文件的指纹；服务端先看有没有相同指纹
+#    的文件，有就秒传；再看有没有未完成的会话，有就续传，告诉你缺哪几片。
+# 2. 传分片：每片独立保存，服务端边收边算 SHA256，校验通过后原子替换落盘。
+#    乱序没关系，因为每片单独存，不是往大文件里写偏移。
+# 3. 查询状态：返回已传和缺失的分片，断点信息就在服务端的会话表和分片表里。
+# 4. 合并：检查缺片、复核每片哈希、用条件更新抢占“合并中”状态、
+#    按序号拼接、最后校验整文件指纹。
+# 下载用 HTTP Range，返回 206 和 Content-Range，带 ETag 支持 304。
+# ══════════════════════════════════════════════════════════════════
+# ── 讲稿对应关系（答辩时按"讲稿第几页"找代码）─────────────────────
+#   第 4 页 第1点 · 初始化（秒传 / 续传） → init_upload
+#   第 4 页 第2点 · 传分片               → put_chunk
+#   第 4 页 第3点 · 查询状态             → upload_status
+#   第 4 页 第4点 · 合并                 → complete_upload
+#   第 4 页 · 下载（Range / 206 / ETag） → download
+# ────────────────────────────────────────────────────────────────
 import logging
 from pathlib import Path
 
@@ -16,6 +35,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/files", tags=["files"])
 
 
+# 讲稿：第4页 第1点（初始化：有相同指纹就秒传，有未完成会话就续传）
 @router.post("/uploads")
 def init_upload(payload: FileInitIn, db: Session = Depends(get_db)) -> dict:
     """初始化分片上传；同一指纹已存在时直接秒传，未完成会话则续传。"""
@@ -25,6 +45,7 @@ def init_upload(payload: FileInitIn, db: Session = Depends(get_db)) -> dict:
     )
 
 
+# 讲稿：第4页 第3点（查询已传 / 缺失的分片）
 @router.get("/uploads/{upload_id}")
 def upload_status(upload_id: str, owner_id: int | None = Query(default=None),
                   db: Session = Depends(get_db)) -> dict:
@@ -32,6 +53,7 @@ def upload_status(upload_id: str, owner_id: int | None = Query(default=None),
     return service.upload_status(db, upload_id, owner_id)
 
 
+# 讲稿：第4页 第2点（传分片：边收边算 SHA256，校验通过才落盘）
 @router.put("/uploads/{upload_id}/chunks/{index}")
 async def put_chunk(
     upload_id: str,
@@ -49,6 +71,7 @@ async def put_chunk(
     )
 
 
+# 讲稿：第4页 第4点（合并：缺片检查、逐片复核、按序拼接、整文件指纹）
 @router.post("/uploads/{upload_id}/complete")
 def complete_upload(upload_id: str, payload: FileCompleteIn,
                     db: Session = Depends(get_db)) -> dict:
@@ -100,6 +123,7 @@ def delete_file(file_id: int, owner_id: int | None = Query(default=None),
     return service.delete_file(db, file_id, owner_id)
 
 
+# 讲稿：第4页 下载（HTTP Range，返回 206 和 Content-Range，带 ETag 支持 304）
 @router.get("/{file_id}")
 def download(file_id: int, request: Request, db: Session = Depends(get_db)):
     """支持 Range/206 的流式下载；断点续传由客户端保存已下载字节数。"""
