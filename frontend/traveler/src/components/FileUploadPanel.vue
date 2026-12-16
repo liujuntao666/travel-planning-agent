@@ -1,5 +1,14 @@
 <script setup lang="ts">
 // 文件分片上传面板：浏览器按 2MB 切片，支持断点续传、sha256 秒传与 Range 下载。
+// ══════════════════════════════════════════════════════════════════
+// 【答辩讲解 · 文件分片与断点续传（前端界面）】
+// 这个面板按顺序做四件事：
+//   1. 选文件后先算整个文件的 sha256；
+//   2. 调初始化接口，可能直接秒传，也可能返回已传/缺失的分片清单；
+//   3. 只上传缺失的分片（每片 2MB）；
+//   4. 全部传完调合并接口，最后拿到下载地址。
+// 后端在 backend/app/api/files.py，这里只负责界面和流程编排。
+// ══════════════════════════════════════════════════════════════════
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { api } from '../api/client'
@@ -54,6 +63,7 @@ async function onSelect(event: Event) {
   hashing.value = false
 }
 
+// 讲稿：第4页 第1~4点（前端按这四步调用：初始化 → 传分片 → 完成）
 async function upload() {
   const selected = file.value
   if (!selected || busy.value) return
