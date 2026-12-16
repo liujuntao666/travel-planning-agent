@@ -25,7 +25,7 @@ from app.api import (
     profile,
     public,
     resources,
-    search as search_api,
+    search,
     trips,
     users,
 )
@@ -182,7 +182,7 @@ app.include_router(conversations.router, prefix=settings.api_prefix)
 app.include_router(trips.router, prefix=settings.api_prefix)
 app.include_router(files.router, prefix=settings.api_prefix)
 app.include_router(resources.router, prefix=settings.api_prefix)
-app.include_router(search_api.router, prefix=settings.api_prefix)
+app.include_router(search.router, prefix=settings.api_prefix)
 app.include_router(profile.router, prefix=settings.api_prefix)
 app.include_router(chat.router, prefix=settings.api_prefix)
 app.include_router(ops.router, prefix=settings.api_prefix)
