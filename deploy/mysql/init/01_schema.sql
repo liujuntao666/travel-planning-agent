@@ -286,6 +286,7 @@ CREATE TABLE `t_trip_export` (
   `degrade_notice_count` int NULL DEFAULT 0 COMMENT '行程单中「待确认」字段数量，用于汇总提示',
   `status` tinyint NULL DEFAULT 1 COMMENT '状态：1-生成中，2-成功，3-失败',
   `fail_reason` varchar(255) NULL COMMENT '失败原因',
+  `expired_flag` tinyint NULL DEFAULT 0 COMMENT '文件过期标记：1-已清理，0-有效',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `deleted` tinyint NOT NULL DEFAULT 0 COMMENT '逻辑删除：0-未删除，1-已删除',
