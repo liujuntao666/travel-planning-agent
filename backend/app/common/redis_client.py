@@ -19,6 +19,8 @@ log = get_logger(__name__)
 _lock = threading.Lock()
 _client = None
 _backend = "uninitialized"
+# 字典缓存命中统计：供 /health 展示，便于答辩时证明缓存确实生效
+_cache_stats = {"hits": 0, "misses": 0, "sets": 0}
 
 
 class MemoryRedis:
@@ -176,13 +178,38 @@ def redis_backend() -> str:
 
 
 def cache_get(key: str) -> str | None:
-    """读缓存字符串，未命中返回 None。"""
-    return get_redis().get(key)
+    """读缓存字符串，未命中返回 None，并记录命中率。"""
+    value = get_redis().get(key)
+    with _lock:
+        if value is None:
+            _cache_stats["misses"] += 1
+        else:
+            _cache_stats["hits"] += 1
+    return value
 
 
 def cache_set(key: str, value: str, ttl_s: int | None = None) -> None:
     """写缓存字符串，ttl_s 为 None 表示不设过期。"""
     get_redis().set(key, value, ex=ttl_s)
+    with _lock:
+        _cache_stats["sets"] += 1
+
+
+def cache_stats() -> dict:
+    """返回字典缓存统计：条目数、命中/未命中/写入次数与命中率。"""
+    entries = len(get_redis().keys("dict:*"))
+    with _lock:
+        hits = _cache_stats["hits"]
+        misses = _cache_stats["misses"]
+        sets = _cache_stats["sets"]
+    total = hits + misses
+    return {
+        "entries": entries,
+        "hits": hits,
+        "misses": misses,
+        "sets": sets,
+        "hit_rate": round(hits / total, 4) if total else 0.0,
+    }
 
 
 def cache_delete(*keys: str) -> None:

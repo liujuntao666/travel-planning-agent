@@ -9,12 +9,18 @@ TMP_DIR = tempfile.mkdtemp(prefix="travel-test-")
 os.environ["DATABASE_URL"] = f"sqlite:///{TMP_DIR}/test.db"
 os.environ["AUTO_CREATE_TABLES"] = "true"
 os.environ["EXPORT_DIR"] = f"{TMP_DIR}/exports"
+os.environ["UPLOAD_DIR"] = f"{TMP_DIR}/uploads"
 os.environ["TOOL_TIMEOUT_MS"] = "5000"
 # 测试不依赖外部 Redis / Kafka / 调度器：缺失时走进程内降级，避免本机 deploy/.env 干扰
 os.environ["REDIS_REQUIRED"] = "false"
 os.environ["REDIS_URL"] = "redis://127.0.0.1:6399/0"
 os.environ["EVENT_PIPELINE_ENABLED"] = "false"
 os.environ["SCHEDULER_ENABLED"] = "false"
+# 测试不访问外部天气接口：天气用例通过 monkeypatch 注入假数据，保证离线可跑
+os.environ["WEATHER_API_ENABLED"] = "false"
+# 外部业务数据源同样默认关闭，用例里按需 monkeypatch
+os.environ["AMAP_API_KEY"] = ""
+os.environ["AVIATIONSTACK_API_KEY"] = ""
 # 测试环境打开验证码与找回密码 debug，便于直接读取校验值；生产默认关闭
 os.environ["CAPTCHA_DEBUG"] = "true"
 os.environ["PASSWORD_RESET_DEBUG"] = "true"

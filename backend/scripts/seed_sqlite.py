@@ -7,8 +7,6 @@
 import sys
 from pathlib import Path
 
-from sqlalchemy import text
-
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ROOT_DIR = BACKEND_DIR.parent
 sys.path.insert(0, str(BACKEND_DIR))

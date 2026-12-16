@@ -124,6 +124,19 @@ export interface Overview {
   redis_backend: string
 }
 
+export interface TrendPoint {
+  date: string
+  trips: number
+  conversations: number
+  exports: number
+  tool_calls: number
+}
+
+export interface TrendResponse {
+  days: number
+  items: TrendPoint[]
+}
+
 export interface ToolCallLog {
   id: number
   call_id: string | null

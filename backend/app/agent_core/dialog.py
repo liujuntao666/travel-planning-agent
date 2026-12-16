@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.agent_core import ai_service
 from app.agent_core.audit import audit_text
 from app.agent_core.intent import INTENT_ADJUST, INTENT_CONSULT, INTENT_NEW, detect_intent
 from app.agent_core.llm import llm_client
@@ -24,14 +25,14 @@ from app.agent_core.slots import (
 from app.common.config import settings
 from app.common.errors import NotFoundError
 from app.common.logging import get_logger
-from app.itinerary.engine import PlanInput, build_plan
+from app.itinerary.engine import MODE_TYPE, PlanInput, build_plan
 from app.itinerary.service import (
     create_plan,
     current_version,
     save_version,
     serialize_trip,
 )
-from app.itinerary.styles import get_style
+from app.itinerary.styles import DEFAULT_STYLES, get_style
 from app.models import Conversation, Message, RequirementSlot, TravelTips, Trip, User
 from app.tools.base import ToolRequest
 from app.tools.gateway import collect
@@ -386,15 +387,102 @@ def _trip_plan_input(db: Session, trip: Trip) -> PlanInput:
     )
 
 
+def _plan_brief(input_: PlanInput) -> str:
+    """把当前行程压成一句摘要，供调整解析消解「再慢一点」这类省略表达。"""
+    return (
+        f"{input_.origin} 出发，目的地 {'/'.join(input_.dest_cities) or '待定'}，"
+        f"{input_.day_count} 天 {input_.day_count - 1} 晚，{input_.people} 人，"
+        f"风格 {input_.style_code}，交通 {input_.transport_mode or '不限'}，"
+        f"禁忌 {','.join(input_.taboos) or '无'}"
+    )
+
+
+def _as_int(value: object) -> int:
+    """把模型返回的数字收敛成整数：兼容 int/float/数字字符串，非法值按 0 处理。"""
+    try:
+        return int(float(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _apply_llm_adjustment(input_: PlanInput, data: dict, changes: list[str]) -> bool:
+    """把模型解析出的受控字段写回 PlanInput，返回是否真的产生了调整。
+
+    只接受白名单字段：天数夹到 [2, max_day_count]，风格与交通方式必须命中枚举，
+    城市只做去空白与去重，不做别名解析，保持与规则路径一致的可解释性。
+    """
+    applied = False
+    # 单项先夹到 [0, max_day_count]，避免模型给出负数天数把「加」变成「减」
+    add = max(0, min(settings.max_day_count, _as_int(data.get("add_days"))))
+    remove = max(0, min(settings.max_day_count, _as_int(data.get("remove_days"))))
+    delta = add - remove
+    if delta:
+        new_days = max(2, min(settings.max_day_count, input_.day_count + delta))
+        if new_days != input_.day_count:
+            input_.day_count = new_days
+            changes.append(f"行程调整到 {new_days} 天 {new_days - 1} 晚")
+            applied = True
+
+    for raw_city in data.get("add_cities") or []:
+        city = str(raw_city).strip()
+        if city and city not in input_.dest_cities:
+            input_.dest_cities.append(city)
+            changes.append(f"增加目的地「{city}」")
+            applied = True
+
+    removed = {str(city).strip() for city in data.get("drop_cities") or [] if str(city).strip()}
+    if removed:
+        kept = [city for city in input_.dest_cities if city not in removed]
+        # 至少保留一个目的地，否则引擎无法分天排期
+        if kept and len(kept) != len(input_.dest_cities):
+            input_.dest_cities = kept
+            changes.append("去掉目的地：" + "、".join(sorted(removed)))
+            applied = True
+
+    if data.get("near_scenic") and not input_.near_scenic:
+        input_.near_scenic = True
+        changes.append("住宿改为优先靠近景区")
+        applied = True
+
+    if data.get("local_food") and not input_.local_food:
+        input_.local_food = True
+        changes.append("餐饮优先本地必吃与特色菜")
+        applied = True
+
+    for raw_taboo in data.get("add_taboos") or []:
+        taboo = str(raw_taboo).strip()
+        if taboo and taboo not in input_.taboos:
+            input_.taboos.append(taboo)
+            changes.append(f"新增禁忌「{taboo}」")
+            applied = True
+
+    style = str(data.get("style_code") or "").strip().upper()
+    if style in DEFAULT_STYLES and style != input_.style_code:
+        input_.style_code = style
+        changes.append(f"行程风格切换为{style}")
+        applied = True
+
+    mode = str(data.get("transport_mode") or "").strip()
+    if mode in MODE_TYPE and mode != input_.transport_mode:
+        input_.transport_mode = mode
+        changes.append(f"出行方式改为{mode}")
+        applied = True
+
+    return applied
+
+
 def _apply_adjustment(db: Session, trip: Trip, text: str) -> tuple[PlanInput, list[str]]:
     """识别调整指令并改写 PlanInput，返回 (新入参, 变更说明列表)。
 
-    这里用关键词硬匹配而非模型解析：调整动作少且句式固定，规则可控、可解释；
-    只改允许的字段（天数、目的地、住宿偏好、禁忌、餐饮偏好），预算与人数不在此开放。
-    注意加天与减天互斥判定顺序：先匹配加天，再匹配减天，一句话同时出现时以加天为准。
+    优先让模型解析自然语言，失败或没有识别出有效字段时回退关键词规则；
+    两条路径互斥执行，避免同一句「加一天」被模型与规则各加一次。
+    只改允许的字段（天数、目的地、住宿偏好、禁忌、风格、交通），预算与人数不在此开放。
     """
     input_ = _trip_plan_input(db, trip)
     changes: list[str] = []
+    data = llm_client.analyse_adjustment(text, _plan_brief(input_))
+    if data and _apply_llm_adjustment(input_, data, changes):
+        return input_, changes
 
     m = re.search(r"(?:加|多|增加)\s*([一二三四五六七八九十两\d]+)?\s*天\s*([\u4e00-\u9fa5]{2,8})?", text)
     if m and any(k in text for k in ("加", "多", "增加")):
@@ -516,6 +604,8 @@ def handle_message(db: Session, conversation: Conversation, user: User, text: st
             style = get_style(db, input_.style_code)
             plan = build_plan(input_, tools, style)
             base = current_version(db, trip)
+            # 先让模型解读，再落版本：模型调用可能耗时十几秒，不能把写事务一直挂在这里
+            ai_reply = ai_service.narrate_adjustment(changes, plan, float(base.total_cost or 0))
             summary = "；".join(changes) if changes else "按最新指令局部重排"
             save_version(db, trip, plan, "CHAT_ADJUST", summary, base_version_id=base.id)
             trip.degrade_flag = 1 if plan.get("degrade_flag") else 0
@@ -534,6 +624,8 @@ def handle_message(db: Session, conversation: Conversation, user: User, text: st
             )
             if plan.get("degrade_notes"):
                 reply += "待确认：" + "；".join(plan["degrade_notes"][:3]) + "。"
+            # AI 解读优先，模型不可用时保留上面的模板文案，数字仍以引擎结果为准
+            reply = ai_reply or reply
             msg = _message(db, conversation, "ASSISTANT", reply, intent=INTENT_ADJUST)
             serialized = serialize_trip(db, trip)
             return ChatResult(
@@ -580,6 +672,8 @@ def handle_message(db: Session, conversation: Conversation, user: User, text: st
     tools = collect(_tool_request(input_), f"TRACE{datetime.now():%Y%m%d%H%M%S}{conversation.id}", conversation.id, None)
     style = get_style(db, input_.style_code)
     plan = build_plan(input_, tools, style)
+    # 先让模型解读，再落库：模型调用可能耗时十几秒，不能把写事务一直挂在这里
+    ai_reply = ai_service.narrate_plan(plan, slots)
     trip = create_plan(db, user.id, conversation.id, plan)
     conversation.current_trip_id = trip.id
     conversation.last_intent = INTENT_NEW
@@ -589,7 +683,8 @@ def handle_message(db: Session, conversation: Conversation, user: User, text: st
         "STYLE": ExtractedSlot("STYLE", input_.style_code, "TEXT", 0.8, "DEFAULT")
     }, trip_id=trip.id)
 
-    reply = _plan_summary(plan)
+    # 优先用 AI 解读行程，模型不可用时回退模板摘要
+    reply = ai_reply or _plan_summary(plan)
     msg = _message(
         db, conversation, "ASSISTANT", reply, intent=INTENT_NEW,
         stream_flag=1 if stream else 0, latency_ms=int((time.perf_counter() - started) * 1000),

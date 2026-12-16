@@ -1,6 +1,8 @@
 # 技术分享物料与彩排清单
 
-配套文档：[tech-sharing-plan.md](./tech-sharing-plan.md)
+配套文档：[tech-sharing-plan.md](./tech-sharing-plan.md)、[defense-plan.md](./defense-plan.md)
+
+> 本清单用于 60 分钟技术分享彩排；期末答辩按评分表要求控制在 30 分钟，流程以 [defense-plan.md](./defense-plan.md) 为准。
 
 ## 一、使用方式
 

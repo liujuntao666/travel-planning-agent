@@ -24,6 +24,15 @@ def test_extract_full_requirement():
         assert key in slots
 
 
+def test_extract_origin_without_preposition():
+    # 自带示例的句式：句首省略「从」，出发地仍需被识别
+    slots = extract_slots("成都出发去三亚 6 天 5 晚，亲子游，住得离海边近一点")
+    assert slots["ORIGIN"].value == "成都"
+    assert slots["DEST"].value == "三亚"
+    assert slots["NIGHTS"].value == "6天5晚"
+    assert slots["STYLE"].value == "KIDS"
+
+
 def test_extract_nights_from_days_only():
     slots = extract_slots("去大理玩三天")
     assert slots["NIGHTS"].value == "3天2晚"

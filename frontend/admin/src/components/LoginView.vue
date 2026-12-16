@@ -195,7 +195,7 @@ onMounted(() => {
         <li><span>03</span>令牌与权限快照写入 Redis 并设置过期</li>
         <li><span>04</span>接口拦截与权限缓存支撑动态菜单</li>
       </ul>
-      <div class="brand-foot">演示账号 admin / Admin@123456 · traveler / Traveler@123456</div>
+      <div class="brand-foot">演示账号 admin / 123456 · traveler / 123456</div>
     </section>
 
     <section class="auth-panel">

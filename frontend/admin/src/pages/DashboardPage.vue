@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import * as echarts from 'echarts'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { request } from '../api/http'
-import type { Overview } from '../api/types'
+import type { Overview, TrendResponse } from '../api/types'
 import MenuIcon from '../components/MenuIcon.vue'
 import { auth } from '../stores/auth'
 
 const overview = ref<Overview | null>(null)
+const trend = ref<TrendResponse | null>(null)
+const trendEl = ref<HTMLDivElement | null>(null)
 const error = ref('')
+let chart: echarts.ECharts | null = null
 
 const canSeeOverview = computed(() => {
   const me = auth.me
@@ -51,12 +55,57 @@ async function loadOverview() {
   if (!canSeeOverview.value) return
   try {
     overview.value = await request<Overview>('/admin/overview')
+    trend.value = await request<TrendResponse>('/admin/trend?days=7')
+    await nextTick()
+    renderChart()
   } catch (err) {
     error.value = err instanceof Error ? err.message : '概览加载失败'
   }
 }
 
-onMounted(loadOverview)
+function renderChart() {
+  if (!trendEl.value || !trend.value) return
+  chart?.dispose()
+  chart = echarts.init(trendEl.value)
+  const items = trend.value.items
+  chart.setOption({
+    color: ['#2f6f5e', '#c08a2e', '#4b6cb7', '#9b5c8f'],
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['行程', '会话', '成功导出', '工具调用'], top: 0 },
+    grid: { left: 36, right: 18, top: 42, bottom: 28 },
+    xAxis: {
+      type: 'category',
+      data: items.map((item) => item.date.slice(5)),
+      axisLine: { lineStyle: { color: '#d8ddd6' } },
+    },
+    yAxis: {
+      type: 'value',
+      minInterval: 1,
+      splitLine: { lineStyle: { color: '#eef1ec' } },
+    },
+    series: [
+      { name: '行程', type: 'line', smooth: true, data: items.map((item) => item.trips) },
+      { name: '会话', type: 'line', smooth: true, data: items.map((item) => item.conversations) },
+      { name: '成功导出', type: 'bar', barMaxWidth: 18, data: items.map((item) => item.exports) },
+      { name: '工具调用', type: 'line', smooth: true, data: items.map((item) => item.tool_calls) },
+    ],
+  })
+}
+
+function resizeChart() {
+  chart?.resize()
+}
+
+onMounted(() => {
+  loadOverview()
+  window.addEventListener('resize', resizeChart)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizeChart)
+  chart?.dispose()
+  chart = null
+})
 </script>
 
 <template>
@@ -80,6 +129,12 @@ onMounted(loadOverview)
         <span class="stat-hint">{{ item.hint }}</span>
       </article>
     </div>
+
+    <article v-if="canSeeOverview" class="card">
+      <h3>近 7 天经营趋势</h3>
+      <p class="muted small">行程、会话、成功导出与工具调用按天聚合，用于观察业务量与降级情况。</p>
+      <div ref="trendEl" class="trend-chart"></div>
+    </article>
 
     <div class="dash-grid">
       <article class="card">
@@ -170,6 +225,12 @@ onMounted(loadOverview)
 .stat-hint {
   font-size: 11.5px;
   color: var(--muted);
+}
+
+.trend-chart {
+  width: 100%;
+  height: 320px;
+  margin-top: 12px;
 }
 
 .dash-grid {

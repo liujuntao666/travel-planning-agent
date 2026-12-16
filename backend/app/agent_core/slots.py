@@ -95,8 +95,11 @@ def extract_slots(text: str) -> dict[str, ExtractedSlot]:
     """
     result: dict[str, ExtractedSlot] = {}
 
-    # 出发地：优先「从 X 出发/去」句式，其次显式的「出发地：X」，置信度高于泛化的目的地匹配
+    # 出发地：优先「从 X 出发/去」句式，其次句首省略介词的「成都出发」，最后显式「出发地：X」
     m = re.search(r"(?:从|由)\s*([\u4e00-\u9fa5]{2,8}?)\s*(?:出发|启程|走|去|到)", text)
+    if not m:
+        # 口语常省略「从」：「成都出发去三亚」；只认句首，避免把「明天出发」当成城市
+        m = re.search(r"^([\u4e00-\u9fa5]{2,6})\s*(?:出发|启程)", text)
     if not m:
         m = re.search(r"出发地\s*[:：]?\s*([\u4e00-\u9fa5]{2,8})", text)
     if m:

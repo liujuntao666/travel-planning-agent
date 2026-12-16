@@ -338,4 +338,20 @@ export interface HotelItem {
   available_rooms: number | null
 }
 
+export interface UploadMeta {
+  file_id: string
+  filename: string
+  content_type: string | null
+  total_size: number
+  chunk_size: number
+  total_chunks: number
+  uploaded_chunks: number[]
+  missing_chunks: number[]
+  status: number
+  sha256: string | null
+  download_path: string | null
+  completed?: boolean
+  instant?: boolean
+}
+
 export type StreamHandler = (event: string, data: Record<string, unknown>) => void

@@ -16,15 +16,18 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.agent_core import ai_service
 from app.common.auth import get_current_user
 from app.common.auth_session import get_session
 from app.common.db import SessionLocal, get_db
 from app.common.errors import ForbiddenError, NotFoundError, UnauthorizedError
+from app.common.logging import get_logger
 from app.common.redis_client import get_redis
 from app.common.security import decode_token
 from app.models import ChatMessage, ChatThread, User
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+log = get_logger(__name__)
 
 # 在线状态 TTL：客户端约每 30s 心跳续期，超过 90s 没续期即视为僵尸连接自动过期
 ONLINE_TTL_S = 90
@@ -241,29 +244,49 @@ async def _broadcast(thread_id: int, payload: dict, exclude: WebSocket | None = 
         THREAD_SUBS.get(thread_id, set()).discard(ws)
 
 
-ADVISOR_REPLIES = [
-    ("预算", "收到，预算这块我帮你拆一下：交通约占 35%、住宿 30%、餐饮 20%，剩下留给门票和机动。你希望我按人均还是总价控制？"),
-    ("酒店", "住宿我建议优先看「离地铁/景区步行 15 分钟内」的选项，旺季提前 7-10 天订价格更稳。需要我按亲子或情侣偏好筛一版吗？"),
-    ("天气", "出行前 3 天我再帮你核对一次天气，雨天会把户外点位替换成室内备选，行程不用你手动改。"),
-    ("交通", "城际交通建议优先高铁，市内用公共交通 + 打车补位；如果是早班机，我会把第一天的行程整体后移两小时。"),
-    ("签证", "签证材料一般需要护照、照片、行程单和在读/在职证明，我可以在行程定稿后直接导出中英文版本。"),
-    ("行程", "行程已经按「上午一个主景点、下午一个次景点」的节奏排了，避免来回折返。你想更紧凑还是更松弛？"),
-]
+def _recent_history(db: Session, thread_id: int, exclude_text: str) -> list[dict]:
+    """取最近 8 条消息作为聊天上下文；当前这条用户消息单独作为问题传入，避免重复。
 
-DEFAULT_REPLY = "收到，我先记下你的需求。你可以补充出发地、天数、人数和预算，我会给你一版可直接出发的方案。"
-
-
-def _advisor_reply(text: str) -> str:
-    # 演示用关键词匹配，命中第一条即返回，不命中给通用兜底话术
-    for keyword, reply in ADVISOR_REPLIES:
-        if keyword in text:
-            return reply
-    return DEFAULT_REPLY
+    只回放内容非空的消息，失败占位或空文本不带进提示词，减少模型被无关内容带偏。
+    """
+    rows = db.scalars(
+        select(ChatMessage)
+        .where(ChatMessage.thread_id == thread_id, ChatMessage.deleted == 0)
+        .order_by(ChatMessage.seq.desc())
+        .limit(8)
+    ).all()
+    history = [
+        {"role": row.sender_role, "content": row.content or ""}
+        for row in reversed(rows)
+        if (row.content or "").strip()
+    ]
+    if history and history[-1]["role"] == "USER" and history[-1]["content"] == exclude_text:
+        history.pop()
+    return history
 
 
 async def _auto_reply(thread_id: int, user_text: str) -> None:
-    # 模拟顾问正在输入；延迟期间不占用主链路，由 create_task 在后台跑
-    await asyncio.sleep(1.2)
+    """AI 顾问自动回复：先读上下文，再把模型调用放进线程池，避免阻塞 WebSocket 事件循环。
+
+    读库与写库分两个 session：模型调用耗时较长，期间不能一直占着连接；
+    模型失败时 ai_service 内部已回退关键词话术，这里只额外兜住未预料的异常。
+    """
+    await asyncio.sleep(0.6)  # 留出「正在输入」的观感，也给前端 ACK 渲染时间
+    with SessionLocal() as db:
+        thread = db.get(ChatThread, thread_id)
+        if not thread:
+            return
+        user = db.scalar(select(User).where(User.id == thread.user_id, User.deleted == 0))
+        history = _recent_history(db, thread_id, user_text)
+        context = ai_service.advisor_context(db, user) if user else "暂无用户资料"
+    try:
+        content, source = await asyncio.to_thread(
+            ai_service.advisor_reply, user_text, history, context
+        )
+    except Exception as exc:  # 模型层异常不能影响消息投递
+        log.warning("advisor AI failed, fallback to keyword: %s", exc)
+        content, source = ai_service.keyword_reply(user_text), "RULE"
+    log.info("advisor reply source=%s thread=%s", source, thread_id)
     with SessionLocal() as db:
         thread = db.get(ChatThread, thread_id)
         if not thread:
@@ -274,7 +297,7 @@ async def _auto_reply(thread_id: int, user_text: str) -> None:
             seq=seq,
             sender_id=None,
             sender_role="ADVISOR",
-            content=_advisor_reply(user_text),
+            content=content,
         )
         db.add(message)
         thread.last_seq = seq

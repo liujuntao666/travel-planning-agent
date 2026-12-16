@@ -32,7 +32,7 @@ def login(client: TestClient, username: str, password: str) -> dict:
 
 
 with IdemClient(app) as client:
-    admin = login(client, "admin", "Admin@123456")
+    admin = login(client, "admin", "123456")
     token = admin["access_token"]
     ah = {"Authorization": f"Bearer {token}"}
     print("admin perms:", len(admin["permissions"]), "menus:", len(admin["menus"]))

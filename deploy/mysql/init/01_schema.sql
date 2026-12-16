@@ -13,6 +13,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 -- ---------------------------------------------------------------- 清理旧表
 DROP TABLE IF EXISTS `t_idempotency_record`;
 DROP TABLE IF EXISTS `t_content_audit_log`;
+DROP TABLE IF EXISTS `t_stored_file`;
 DROP TABLE IF EXISTS `t_agent_persona`;
 DROP TABLE IF EXISTS `t_route_template`;
 DROP TABLE IF EXISTS `t_trip_style`;
@@ -698,6 +699,29 @@ CREATE TABLE `t_user_tag` (
   UNIQUE KEY `AK_t_user_tag_user_code` (`user_id`, `tag_code`),
   KEY `idx_user_tag_user` (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='用户标签表：带来源与置信度，支持按用户整体清除';
+
+-- ---------------------------------------------------------------- t_stored_file  用户文件
+CREATE TABLE `t_stored_file` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `file_id` varchar(36) NOT NULL COMMENT '对外文件标识',
+  `user_id` bigint NOT NULL COMMENT '上传用户ID',
+  `filename` varchar(255) NOT NULL COMMENT '原始文件名',
+  `content_type` varchar(128) NULL COMMENT 'MIME 类型',
+  `total_size` int NOT NULL COMMENT '文件总字节数',
+  `chunk_size` int NOT NULL COMMENT '分片大小（字节）',
+  `total_chunks` int NOT NULL COMMENT '分片总数',
+  `uploaded_chunks` text NOT NULL COMMENT '已上传分片下标 JSON 数组',
+  `status` tinyint NOT NULL DEFAULT 1 COMMENT '状态：1-上传中，2-已完成',
+  `sha256` varchar(64) NULL COMMENT '文件 sha256，用于秒传与完整性校验',
+  `storage_path` varchar(512) NULL COMMENT '服务端存储路径',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` tinyint NOT NULL DEFAULT 0 COMMENT '逻辑删除：0-未删除，1-已删除',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `AK_t_stored_file_id` (`file_id`),
+  KEY `idx_stored_file_user` (`user_id`),
+  KEY `idx_stored_file_sha` (`user_id`, `sha256`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='用户文件表：分片上传、断点续传与秒传元数据';
 
 -- ---------------------------------------------------------------- 外键约束
 -- 会话属于游客

@@ -31,3 +31,7 @@ Thumbs.db
 # Local runtime data
 *.db
 backend/var/
+
+# 部署构建产物：体积大，按需本地生成，不入库
+deploy/*.tar
+deploy/*.tar.gz

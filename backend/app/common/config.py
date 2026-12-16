@@ -31,10 +31,30 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com"
     llm_model: str = "deepseek-chat"
     llm_timeout_s: float = 20.0
+    # AI 服务：行程解读与聊天顾问共用同一模型，但聊天对时延更敏感，单独给更短的超时
+    llm_max_tokens: int = 700
+    ai_chat_enabled: bool = True
+    ai_chat_timeout_s: float = 12.0
 
     # 外部工具
     tool_timeout_ms: int = 5000
     tool_offline: bool = False  # 置 true 可做故障注入演练（NFR-05）
+
+    # 天气 API（Open-Meteo，免密钥）：行程日期在库中缺失时回源补库，失败降级为「天气待确认」
+    weather_api_enabled: bool = True
+    weather_api_base: str = "https://api.open-meteo.com/v1/forecast"
+    weather_geocode_base: str = "https://geocoding-api.open-meteo.com/v1/search"
+    weather_api_timeout_s: float = 2.5  # 与 tool_timeout_ms 对齐，避免单工具 5 秒超时
+
+    # 高德 Web 服务：景点/酒店/餐饮在某城市零结果时回源；未配置 key 时只读库
+    amap_api_key: str = ""
+    amap_base_url: str = "https://restapi.amap.com/v3"
+    amap_timeout_s: float = 2.5
+
+    # Aviationstack 航班（免费版 100 次/月）：交通段零结果时回源；未配置 key 时只读库
+    aviationstack_api_key: str = ""
+    aviationstack_base_url: str = "https://api.aviationstack.com/v1"
+    aviationstack_timeout_s: float = 2.5
 
     # 行程
     default_start_offset_days: int = 7
@@ -82,9 +102,9 @@ class Settings(BaseSettings):
     # 初始化账号（首次启动自动创建，生产环境请立即修改密码）
     seed_rbac: bool = True
     seed_admin_username: str = "admin"
-    seed_admin_password: str = "Admin@123456"
+    seed_admin_password: str = "123456"
     seed_demo_username: str = "traveler"
-    seed_demo_password: str = "Traveler@123456"
+    seed_demo_password: str = "123456"
 
     # 幂等控制：Idempotency-Key 记录保留时长，过期后可复用同一标识
     idempotency_ttl_s: int = 86400
@@ -100,6 +120,12 @@ class Settings(BaseSettings):
     # 生成 file_url 会直接指向 CDN，源站带宽压力更低，导出产物可跨节点访问
     static_mount: str = "/static"
     export_cdn_url: str = ""
+
+    # 文件上传：分片落盘 + 元数据入库，默认单文件 50MB，分片 2MB
+    upload_dir: Path = BASE_DIR / "var" / "uploads"
+    upload_max_bytes: int = 50 * 1024 * 1024
+    upload_default_chunk_size: int = 2 * 1024 * 1024
+    upload_max_chunk_size: int = 5 * 1024 * 1024
 
     # 日志：控制台 + 滚动文件，trace_id 由请求中间件写入上下文
     log_dir: Path = BASE_DIR / "var" / "logs"

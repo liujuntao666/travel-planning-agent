@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Hotel, Poi, Restaurant, TransportOption, Weather
+from app.tools import amap_api, aviationstack_api, weather_api
 from app.tools.base import ToolRequest
 
 # 与 intent 侧的出行方式文案对齐：用户说的是中文偏好，数据表存的是枚举码
@@ -62,19 +63,45 @@ RESTAURANT_FIELDS = [
 
 
 def query_pois(db: Session, req: ToolRequest) -> list[dict]:
-    """按目的地城市取全部景点；不按日期过滤，开放时间由引擎排期时校验。"""
-    rows = db.scalars(
-        select(Poi).where(Poi.city.in_(req.dest_cities), Poi.deleted == 0)
-    ).all()
+    """按目的地城市取全部景点；不按日期过滤，开放时间由引擎排期时校验。
+
+    某城市库中零结果时回源高德补齐（未配置 key 或调用失败则维持空结果并降级）。
+    """
+    cities = list(dict.fromkeys(req.dest_cities))
+    rows = _query_pois(db, cities)
+    missing = [city for city in cities if not any(r.city == city for r in rows)]
+    if missing:
+        for city in missing:
+            amap_api.fill_pois(db, city)
+        rows = _query_pois(db, cities)
     return [row_dict(r, POI_FIELDS) for r in rows]
 
 
-def query_hotels(db: Session, req: ToolRequest) -> list[dict]:
-    """按目的地城市取酒店；房态是查询时点的快照，引擎只在 available_rooms>0 时优先选用。"""
-    rows = db.scalars(
-        select(Hotel).where(Hotel.city.in_(req.dest_cities), Hotel.deleted == 0)
+def _query_pois(db: Session, cities: list[str]) -> list[Poi]:
+    return db.scalars(
+        select(Poi).where(Poi.city.in_(cities), Poi.deleted == 0)
     ).all()
+
+
+def query_hotels(db: Session, req: ToolRequest) -> list[dict]:
+    """按目的地城市取酒店；房态是查询时点的快照，引擎只在 available_rooms>0 时优先选用。
+
+    某城市库中零结果时回源高德补齐。
+    """
+    cities = list(dict.fromkeys(req.dest_cities))
+    rows = _query_hotels(db, cities)
+    missing = [city for city in cities if not any(r.city == city for r in rows)]
+    if missing:
+        for city in missing:
+            amap_api.fill_hotels(db, city)
+        rows = _query_hotels(db, cities)
     return [row_dict(r, HOTEL_FIELDS) for r in rows]
+
+
+def _query_hotels(db: Session, cities: list[str]) -> list[Hotel]:
+    return db.scalars(
+        select(Hotel).where(Hotel.city.in_(cities), Hotel.deleted == 0)
+    ).all()
 
 
 def query_transport(db: Session, req: ToolRequest) -> dict:
@@ -86,6 +113,8 @@ def query_transport(db: Session, req: ToolRequest) -> dict:
     legs: list[dict] = []
     route = [req.origin, *req.dest_cities, req.origin]
     preferred = TRANSPORT_MODE_TYPE.get(req.transport_mode or "", "")
+    start = req.start_date or date.today()
+    end = start + timedelta(days=max(req.day_count, 1) - 1)
     for i in range(len(route) - 1):
         dep, arr = route[i], route[i + 1]
         if dep == arr:
@@ -97,6 +126,11 @@ def query_transport(db: Session, req: ToolRequest) -> dict:
             TransportOption.deleted == 0,
         )
         rows = db.scalars(stmt).all()
+        if not rows and preferred in ("", "FLIGHT"):
+            # 只有未指定或明确飞机优先时才回源航班；火车/自驾/公交只读预置班次，避免拿航班硬凑
+            dep_date = end if arr == req.origin else start
+            aviationstack_api.fill_flights(db, dep, arr, dep_date, req.people)
+            rows = db.scalars(stmt).all()
         options = [row_dict(r, OPTION_FIELDS) for r in rows]
         options.sort(key=lambda o: (o["transport_type"] != preferred if preferred else False,
                                     o["price"] or 0))
@@ -107,27 +141,52 @@ def query_transport(db: Session, req: ToolRequest) -> dict:
 def query_weather(db: Session, req: ToolRequest) -> dict:
     """按城市取行程日期区间内的逐日预报；区间为 [start_date, start_date+day_count-1]。
 
+    库里缺哪天就向真实天气源补齐哪天（见 tools/weather_api.py），补齐失败仍按空结果降级；
     没有 start_date 时以今天为起点，因此「未来行程」在无日期时可能查不到预报，属于预期降级。
     """
     start = req.start_date or date.today()
-    end = start + timedelta(days=max(req.day_count, 1) - 1)
+    day_count = max(req.day_count, 1)
+    end = start + timedelta(days=day_count - 1)
+    expected = [start + timedelta(days=i) for i in range(day_count)]
     by_city: dict[str, list[dict]] = {}
     for city in req.dest_cities:
-        rows = db.scalars(
-            select(Weather).where(
-                Weather.city == city,
-                Weather.forecast_date >= start,
-                Weather.forecast_date <= end,
-                Weather.deleted == 0,
-            )
-        ).all()
+        rows = _city_weather(db, city, start, end)
+        missing = [day for day in expected if day not in {r.forecast_date for r in rows}]
+        if missing:
+            weather_api.fill_missing(db, city, missing)
+            rows = _city_weather(db, city, start, end)
         by_city[city] = [row_dict(r, WEATHER_FIELDS) for r in rows]
     return {"by_city": by_city}
 
 
-def query_food(db: Session, req: ToolRequest) -> list[dict]:
-    """按目的地城市取餐厅；local_must_flag 供引擎在「想吃当地特色」时加权。"""
-    rows = db.scalars(
-        select(Restaurant).where(Restaurant.city.in_(req.dest_cities), Restaurant.deleted == 0)
+def _city_weather(db: Session, city: str, start: date, end: date) -> list[Weather]:
+    """查询某城市在日期区间内的天气行，供补齐前后复用。"""
+    return db.scalars(
+        select(Weather).where(
+            Weather.city == city,
+            Weather.forecast_date >= start,
+            Weather.forecast_date <= end,
+            Weather.deleted == 0,
+        )
     ).all()
+
+
+def query_food(db: Session, req: ToolRequest) -> list[dict]:
+    """按目的地城市取餐厅；local_must_flag 供引擎在「想吃当地特色」时加权。
+
+    某城市库中零结果时回源高德补齐。
+    """
+    cities = list(dict.fromkeys(req.dest_cities))
+    rows = _query_food(db, cities)
+    missing = [city for city in cities if not any(r.city == city for r in rows)]
+    if missing:
+        for city in missing:
+            amap_api.fill_restaurants(db, city)
+        rows = _query_food(db, cities)
     return [row_dict(r, RESTAURANT_FIELDS) for r in rows]
+
+
+def _query_food(db: Session, cities: list[str]) -> list[Restaurant]:
+    return db.scalars(
+        select(Restaurant).where(Restaurant.city.in_(cities), Restaurant.deleted == 0)
+    ).all()

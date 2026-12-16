@@ -19,6 +19,7 @@ from app.api import (
     auth,
     chat,
     conversations,
+    files,
     ops,
     profile,
     public,
@@ -33,7 +34,7 @@ from app.common.errors import AppError, app_error_handler, http_error_handler
 from app.common.event_consumer import start_consumer, stop_consumer
 from app.common.idempotency import IdempotencyMiddleware
 from app.common.logging import setup_logging
-from app.common.redis_client import redis_backend
+from app.common.redis_client import cache_stats, redis_backend
 from app.common.request_log import RequestLogMiddleware
 from app.common.scheduler import shutdown_scheduler, start_scheduler
 from app.common.seed import seed_rbac
@@ -44,6 +45,7 @@ async def lifespan(_: FastAPI):
     """启动钩子：日志只配置一次，建表与种子都幂等，可安全重复执行。"""
     setup_logging()
     settings.export_dir.mkdir(parents=True, exist_ok=True)  # 静态目录须在 mount 之前存在
+    settings.upload_dir.mkdir(parents=True, exist_ok=True)
     init_db()
     seed_rbac()  # 只补齐缺失记录，不覆盖线上已调整的权限配置
     start_scheduler()  # 每日标签刷新与过期导出清理；多实例时只在一个实例开启
@@ -169,6 +171,7 @@ app.include_router(admin.router, prefix=settings.api_prefix)
 app.include_router(users.router, prefix=settings.api_prefix)
 app.include_router(conversations.router, prefix=settings.api_prefix)
 app.include_router(trips.router, prefix=settings.api_prefix)
+app.include_router(files.router, prefix=settings.api_prefix)
 app.include_router(resources.router, prefix=settings.api_prefix)
 app.include_router(profile.router, prefix=settings.api_prefix)
 app.include_router(chat.router, prefix=settings.api_prefix)
@@ -188,8 +191,20 @@ def health() -> dict:
         "status": "ok" if db_ok else "degraded",
         "db": db_ok,
         "redis": redis_backend(),
+        "cache": cache_stats(),
         "llm": "configured" if llm_client.enabled else "rule-engine",
+        "ai": {
+            "chat": "llm" if llm_client.enabled and settings.ai_chat_enabled else "keyword",
+            "itinerary": "llm" if llm_client.enabled else "template",
+        },
         "tool_timeout_ms": settings.tool_timeout_ms,
+        "weather_api": "open-meteo" if settings.weather_api_enabled else "disabled",
+        "external_data": {
+            "amap": "configured" if settings.amap_api_key else "disabled",
+            "aviationstack": (
+                "configured" if settings.aviationstack_api_key else "disabled"
+            ),
+        },
         "env": settings.app_env,
     }
 

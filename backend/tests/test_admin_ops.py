@@ -52,6 +52,9 @@ def test_admin_overview_and_tool_log_permission(client, user):
         "trips", "archived_trips", "conversations", "exports",
         "tool_calls", "tool_degraded", "tool_degrade_rate", "active_users_30d",
     } <= set(body)
+    trend = client.get("/api/v1/admin/trend?days=7", headers=headers).json()
+    assert len(trend["items"]) == 7
+    assert trend["items"][-1]["date"] >= trend["items"][0]["date"]
 
     # 普通用户缺少 system:log:read，不能看工具日志与运营总览
     resp = client.get("/api/v1/tool-logs", headers=_headers(user))

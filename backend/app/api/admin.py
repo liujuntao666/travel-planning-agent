@@ -5,7 +5,7 @@ get_current_user 的会话校验和 load_user_authz 的权限快照缓存。
 写操作提交后按影响面失效缓存：只影响某角色用 invalidate_role_authz，
 菜单/权限定义变更用 invalidate_all_authz，用户角色变更用 invalidate_user_authz。
 """
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
@@ -199,6 +199,42 @@ def overview(db: Session = Depends(get_db)) -> dict:
         ) or 0,
         "redis_backend": redis_backend(),
     }
+
+
+@router.get("/trend", dependencies=[Depends(_overview_guard)])
+def trend(
+    days: int = Query(7, ge=1, le=30),
+    db: Session = Depends(get_db),
+) -> dict:
+    """经营趋势：按天聚合行程、会话、成功导出与工具调用，供后台折线/柱状图使用。"""
+    start = date.today() - timedelta(days=days - 1)
+    since = datetime.combine(start, time.min)
+
+    def daily(column, *conds) -> dict[str, int]:
+        rows = db.execute(
+            select(func.date(column), func.count())
+            .where(column >= since, *conds)
+            .group_by(func.date(column))
+        ).all()
+        return {str(day): count for day, count in rows}
+
+    trips = daily(Trip.created_at, Trip.deleted == 0)
+    conversations = daily(Conversation.created_at, Conversation.deleted == 0)
+    exports = daily(
+        TripExport.created_at, TripExport.deleted == 0, TripExport.status == 2
+    )
+    tool_calls = daily(ToolCallLog.called_at, ToolCallLog.deleted == 0)
+    items = []
+    for offset in range(days):
+        day = (start + timedelta(days=offset)).isoformat()
+        items.append({
+            "date": day,
+            "trips": trips.get(day, 0),
+            "conversations": conversations.get(day, 0),
+            "exports": exports.get(day, 0),
+            "tool_calls": tool_calls.get(day, 0),
+        })
+    return {"days": days, "items": items}
 
 
 # ------------------------------------------------------------------ 角色

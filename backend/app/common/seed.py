@@ -97,6 +97,8 @@ PERMISSIONS = [
     ("ops:route:write", "维护线路库", "ops", "POST", "/api/v1/ops/routes"),
     ("ops:persona:read", "查看话术风格", "ops", "GET", "/api/v1/ops/personas"),
     ("ops:persona:write", "维护话术风格", "ops", "POST", "/api/v1/ops/personas"),
+    ("file:read", "查看与下载文件", "file", "GET", "/api/v1/files/{file_id}"),
+    ("file:write", "上传文件", "file", "POST", "/api/v1/files"),
 ]
 
 USER_PERMISSIONS = [
@@ -106,6 +108,8 @@ USER_PERMISSIONS = [
     "conversation:write",
     "resource:read",
     "export:create",
+    "file:read",
+    "file:write",
 ]
 
 ROLE_MENUS = {

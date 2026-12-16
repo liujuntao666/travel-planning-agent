@@ -1,6 +1,8 @@
 # 技术分享安排：nginx 与消息队列
 
 > 可视化执行手册：[tech-sharing-playbook.html](./tech-sharing-playbook/tech-sharing-playbook.html)
+>
+> 期末答辩按《逻辑十大功能分工》的 A–E 五人主题执行，评分点与 30 分钟流程见 [defense-plan.md](./defense-plan.md)；本页保留原技术分享的四人彩排口径。
 
 ## 一、总体安排
 
@@ -81,13 +83,13 @@
 1. 消息队列四个关键词：削峰、异步、解耦、最终一致。
 2. 延时任务与死信：例如「导出失败重试 3 次后进入死信队列」，以及抢购场景的「延时关单回库存」。
 3. 可靠投递：生产者确认、消费者手动 ack、幂等消费、失败重试。
-4. 本项目的预热场景：城市、行程风格、热门城市景点与酒店是读多写少数据，启动时写入进程内 ttl 缓存。
-5. 缓存三问：什么时候加载、什么时候失效、缓存击穿怎么办。当前用 5 分钟 ttl，生产可换 redis 并加互斥重建。
+4. 本项目的预热场景：城市、行程风格、热门城市景点与酒店是读多写少数据，启动时预热到 Redis（Redis 不可用时降级为进程内缓存）。
+5. 缓存三问：什么时候加载、什么时候失效、缓存击穿怎么办。当前用 Redis + 5 分钟 ttl，`/health` 暴露命中率；生产可加互斥重建。
 6. 如果把异步导出换成消息队列：`create_export` 发送消息，独立 worker 消费，状态写回数据库，前端仍轮询同一个详情接口，前端无需改动。
 
 代码位置：
 
-- `backend/app/common/cache.py`：ttl 缓存、命中率统计
+- `backend/app/common/redis_client.py`：Redis 客户端、TTL 缓存、命中率统计、内存降级
 - `backend/app/api/resources.py`：`preheat_resources`、各资源接口的缓存读取
 - `backend/app/main.py`：启动时预热、`/health` 输出 `cache` 指标
 

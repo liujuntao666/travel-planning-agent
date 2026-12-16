@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import ChatPanel from './components/ChatPanel.vue'
 import ChatWidget from './components/ChatWidget.vue'
 import ExplorePanel from './components/ExplorePanel.vue'
+import FileUploadPanel from './components/FileUploadPanel.vue'
 import ProfilePanel from './components/ProfilePanel.vue'
 import SharedTripView from './components/SharedTripView.vue'
 import TipsPanel from './components/TipsPanel.vue'
@@ -82,6 +83,7 @@ const activeId = ref<number | null>(null)
 const tripListOpen = ref(false)
 const tipsOpen = ref(false)
 const exploreOpen = ref(false)
+const filesOpen = ref(false)
 const trips = ref<TripSummary[]>([])
 const tripsLoading = ref(false)
 const convPage = ref(1)
@@ -334,6 +336,7 @@ async function logout() {
   tripListOpen.value = false
   tipsOpen.value = false
   exploreOpen.value = false
+  filesOpen.value = false
   trips.value = []
   convPage.value = 1
   convTotal.value = 0
@@ -486,6 +489,11 @@ function openTips() {
 function openExplore() {
   if (streaming.value) return
   exploreOpen.value = true
+}
+
+function openFiles() {
+  if (streaming.value) return
+  filesOpen.value = true
 }
 
 async function shareTrip() {
@@ -979,6 +987,9 @@ onMounted(async () => {
         <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="openExplore">
           景点酒店
         </button>
+        <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="openFiles">
+          文件上传
+        </button>
 
         <nav class="conversation-list">
           <div v-for="item in conversations" :key="item.id" class="conversation-row">
@@ -1094,6 +1105,8 @@ onMounted(async () => {
       <TipsPanel v-if="tipsOpen" @close="tipsOpen = false" />
 
       <ExplorePanel v-if="exploreOpen" @close="exploreOpen = false" />
+
+      <FileUploadPanel v-if="filesOpen" @close="filesOpen = false" />
 
       <ChatWidget v-if="user" :user="user" />
 

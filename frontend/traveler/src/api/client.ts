@@ -16,6 +16,7 @@ import type {
   TipsItem,
   Trip,
   TripSummary,
+  UploadMeta,
   User,
   VersionCompare,
   VersionInfo,
@@ -24,6 +25,7 @@ import {
   API_BASE,
   API_ORIGIN,
   getToken,
+  http,
   newRequestId,
   request,
   resolveFileUrl,
@@ -222,6 +224,39 @@ export const api = {
     }),
 
   getSharedTrip: (token: string) => request<Trip>(`/public/trips/${encodeURIComponent(token)}`),
+
+  // 文件分片上传：init 返回缺失分片，complete 校验 sha256 后落盘
+  initUpload: (payload: {
+    filename: string
+    total_size: number
+    chunk_size: number
+    content_type?: string
+    sha256?: string
+  }) => request<UploadMeta>('/files', { method: 'POST', data: payload }),
+
+  getUpload: (fileId: string) => request<UploadMeta>(`/files/${fileId}`),
+
+  uploadChunk: (fileId: string, index: number, chunk: Blob) =>
+    request<{ index: number; uploaded_chunks: number[]; total_chunks: number }>(
+      `/files/${fileId}/chunks/${index}`,
+      {
+        method: 'PUT',
+        data: chunk,
+        headers: { 'Content-Type': 'application/octet-stream' },
+        timeout: 60000,
+      },
+    ),
+
+  completeUpload: (fileId: string, sha256?: string) =>
+    request<UploadMeta>(`/files/${fileId}/complete`, {
+      method: 'POST',
+      data: { sha256: sha256 || undefined },
+    }),
+
+  downloadFile: async (fileId: string) => {
+    const response = await http.get(`/files/${fileId}/download`, { responseType: 'blob' })
+    return response.data as Blob
+  },
 
   // 版本列表一次取 100 条并按版本号倒序，最新版本在最前，前端不做分页。
   versions: async (tripId: number) => {

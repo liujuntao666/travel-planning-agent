@@ -383,15 +383,24 @@ def build_plan(input_: PlanInput, tools: ToolBundle, style: StyleConfig) -> dict
             meal = day_restaurants[meal_cursor.get(city, 0) % len(day_restaurants)] if day_restaurants else None
             meal_cursor[city] = meal_cursor.get(city, 0) + 1
             dist = haversine_km(prev_lat, prev_lon, (meal or {}).get("latitude"), (meal or {}).get("longitude"))
+            # 人均缺失（如高德来源未返回 cost）时不写「人均 0 元」，改为提示以门店为准
+            meal_price = float((meal or {}).get("avg_price") or 0)
+            if meal and meal_price:
+                meal_note = (
+                    f"{label}：人均约 {meal_price:.0f} 元 · 招牌 {meal.get('signature_dish') or '当地风味'}"
+                )
+            elif meal:
+                meal_note = f"{label}：{meal.get('name')}，人均以门店为准"
+            else:
+                meal_note = f"{label}美食服务不可用，请出行前确认餐厅"
             add_item(
                 period="MEAL", item_type="RESTAURANT",
                 ref_id=(meal or {}).get("id"), ref_name=(meal or {}).get("name") or "餐饮信息待确认",
                 start_time=from_minutes(begin), end_time=from_minutes(begin + MEAL_MINUTES),
                 duration_min=MEAL_MINUTES, distance_km=dist, travel_min=travel_minutes(dist),
-                ticket_price=float((meal or {}).get("avg_price") or 0),
+                ticket_price=meal_price,
                 degrade_flag=0 if meal else 1,
-                note=(f"{label}：人均约 {float(meal['avg_price']):.0f} 元 · 招牌 {meal.get('signature_dish') or '当地风味'}"
-                      if meal else f"{label}美食服务不可用，请出行前确认餐厅"),
+                note=meal_note,
             )
             prev_lat, prev_lon = (meal or {}).get("latitude"), (meal or {}).get("longitude")
 

@@ -19,6 +19,7 @@ docker compose up -d --build
 - 查看日志：`docker compose logs -f backend`
 - 停止并保留数据：`docker compose down`；清库重来：`docker compose down -v`
 - 降级演练：在 `.env` 中设 `TOOL_OFFLINE=true` 后重启后端，行程会标注「信息待确认」
+- 离线答辩机：`.\save-images.ps1` 导出 `deploy-images.tar`，在目标机执行 `.\load-images.ps1` 导入并启动
 
 ## 生产部署（HTTPS）
 

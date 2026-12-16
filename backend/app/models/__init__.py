@@ -5,6 +5,7 @@ Base.metadata.create_all 依赖模块被导入后才能发现表定义，
 """
 from app.models.base import Base
 from app.models.chat import ChatMessage, ChatThread
+from app.models.file import StoredFile
 from app.models.idempotency import IdempotencyRecord
 from app.models.log import ContentAuditLog, ToolCallLog
 from app.models.ops import AgentPersona, RouteTemplate
@@ -42,6 +43,7 @@ __all__ = [
     "ChatThread",
     "ChatMessage",
     "IdempotencyRecord",
+    "StoredFile",
     "Role",
     "Menu",
     "Permission",
