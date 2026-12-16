@@ -4,6 +4,24 @@
 // lastSeq 是增量同步游标，除握手基线外只增不减，重连后以它向服务端补拉缺失消息。
 import { API_BASE, getToken } from './http'
 
+// ══════════════════════════════════════════════════════════════════
+// 【答辩讲解 · 实时聊天与 WebSocket（前端）】
+// 前端和后端保持一条长连接，断线会自动重连：
+// - 心跳：每 30 秒发一次 ping，10 秒没收到 pong 就断开重连；
+// - 重发：消息发出 3 秒没收到 ACK，就带着同一个 client_id 重发；
+// - 重连：指数退避 1s → 2s → 4s … 最多 30 秒，加一点随机抖动，
+//   避免后端重启后所有客户端同时重连；
+// - 补消息：重连后先补拉断线期间的消息（sync），再重发未确认消息，
+//   顺序反了会让本地消息插到历史消息前面。
+// 后端负责鉴权和消息存储，前端负责连接状态和重连节奏。
+// ══════════════════════════════════════════════════════════════════
+// ── 讲稿对应关系（答辩时按"讲稿第几页"找代码）─────────────────────
+//   第 2 页 · WebSocket 是什么            → connect、startHeartbeat、scheduleReconnect
+//   第 3 页 第4点 · ACK 超时重发           → pushPending
+//   第 3 页 第5点 · 断线后增量补消息        → requestSync、dispatch
+//   握手鉴权本身在后端（chat.py 的 _load_user）
+// ────────────────────────────────────────────────────────────────
+
 export type ChatRole = 'USER' | 'ADVISOR' | 'SYSTEM'
 export type ChatStatus = 'connecting' | 'online' | 'offline'
 
@@ -202,6 +220,7 @@ export class ChatClient {
    * 分发服务端帧。除握手基线外，游标推进都用 max，保证 lastSeq 不会因乱序帧回退；
    * 发现 seq 跳号立即补拉，避免一条丢失导致后续消息全部对不上。
    */
+  // 讲稿：第3页 第5点（seq 跳号说明中间丢消息，立刻 sync 补拉）
   private dispatch(payload: Record<string, unknown>): void {
     const type = payload.type as string
     if (type === 'pong') {
@@ -272,6 +291,7 @@ export class ChatClient {
    * 请求增量同步。last_seq 是本连接已确认的最大序号，
    * 服务端只返回它之后的消息，因此不会重复拉取整段历史。
    */
+  // 讲稿：第3页 第5点（断线重连后按 last_seq 增量补消息）
   private requestSync(): void {
     this.transmit({ type: 'sync', last_seq: this.lastSeq })
   }
@@ -289,6 +309,7 @@ export class ChatClient {
    * attempts 记录已发送次数，达到 3 次仍未 ACK 就判失败并移出队列；
    * 每次重发都要先清掉旧计时器，否则旧计时器会提前触发下一轮。
    */
+  // 讲稿：第3页 第4点（3 秒没 ACK 就用同一个 client_id 重发）
   private pushPending(clientId: string): void {
     const entry = this.pending.get(clientId)
     if (!entry) return
@@ -318,6 +339,7 @@ export class ChatClient {
    * 启动心跳。每 30s 发一次 ping 并用 awaitingPong 标记是否已收到响应；
    * 超时后主动 close，让 onclose 统一走重连，避免在这里重复调度重连。
    */
+  // 讲稿：第2页（心跳 30s 一次，10s 没 pong 就主动断开重连）
   private startHeartbeat(): void {
     this.stopHeartbeat()
     this.heartbeatTimer = window.setInterval(() => {
@@ -348,6 +370,7 @@ export class ChatClient {
    * 避免后端重启后大量客户端在同一时刻集中重连。
    * closedByUser 为 true 时直接返回，保证 close() 之后连接不会"复活"。
    */
+  // 讲稿：第2页（指数退避 1s→2s→4s…最多 30s，避免所有客户端同时重连）
   private scheduleReconnect(): void {
     if (this.closedByUser) return
     this.options.onStatus('offline')
