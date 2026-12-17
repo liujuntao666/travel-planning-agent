@@ -21,7 +21,8 @@ class StoredFile(Base, PKMixin, AuditMixin):
     chunk_size: Mapped[int] = mapped_column(Integer, nullable=False)
     total_chunks: Mapped[int] = mapped_column(Integer, nullable=False)
     # JSON 数组文本，记录已成功写入的分片下标，用于断点续传
-    uploaded_chunks: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    # MySQL 不允许 TEXT 带默认值，默认值只在 ORM 层给
+    uploaded_chunks: Mapped[str] = mapped_column(Text, default="[]")
     status: Mapped[int] = mapped_column(Integer, default=1, server_default="1")  # 1 上传中 2 已完成
     sha256: Mapped[str | None] = mapped_column(String(64))
     storage_path: Mapped[str | None] = mapped_column(String(512))

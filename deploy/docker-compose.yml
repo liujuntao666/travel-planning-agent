@@ -39,6 +39,9 @@ services:
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.0
     container_name: travel-elasticsearch
+    # 可选组件：默认不启动，检索自动降级为数据库 LIKE。
+    # 需要演示 ES 时：docker compose --profile search up -d，并在 .env 设 SEARCH_BACKEND=auto
+    profiles: ["search"]
     environment:
       - discovery.type=single-node
       - xpack.security.enabled=false
@@ -113,6 +116,7 @@ services:
         condition: service_healthy
       elasticsearch:
         condition: service_started
+        required: false
 
   frontend:
     build:
