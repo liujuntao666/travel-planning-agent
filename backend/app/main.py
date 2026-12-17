@@ -87,6 +87,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # 浏览器需要读取该响应头，才能把页面上的请求与日志文件里的 trace_id 对上
+    expose_headers=["X-Trace-Id"],
 )
 
 

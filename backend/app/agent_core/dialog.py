@@ -25,6 +25,7 @@ from app.agent_core.slots import (
 from app.common.config import settings
 from app.common.errors import NotFoundError
 from app.common.logging import get_logger
+from app.common.request_log import get_trace_id
 from app.itinerary.engine import MODE_TYPE, PlanInput, build_plan
 from app.itinerary.service import (
     create_plan,
@@ -542,6 +543,15 @@ def _prepare_extraction(text: str, history: list[str], has_trip: bool) -> tuple[
     return intent, slots
 
 
+def _tool_trace_id(conversation: Conversation) -> str:
+    """工具链 trace_id 优先复用请求级 trace_id，让访问日志与工具日志能对上同一条链路；
+    定时任务等非请求上下文的 trace 为 "-"，退化为「TRACE+时间+会话号」。"""
+    trace = get_trace_id()
+    if trace and trace != "-":
+        return trace
+    return f"TRACE{datetime.now():%Y%m%d%H%M%S}{conversation.id}"
+
+
 def handle_message(db: Session, conversation: Conversation, user: User, text: str,
                    start_date: date | None = None, stream: bool = False) -> ChatResult:
     started = time.perf_counter()
@@ -600,7 +610,7 @@ def handle_message(db: Session, conversation: Conversation, user: User, text: st
             slots = _slot_values(db, conversation)
             # 先持久化本轮消息与槽位，避免工具日志写入与主事务争抢写锁
             db.commit()
-            tools = collect(_tool_request(input_), f"TRACE{datetime.now():%Y%m%d%H%M%S}{conversation.id}", conversation.id, trip.id)
+            tools = collect(_tool_request(input_), _tool_trace_id(conversation), conversation.id, trip.id)
             style = get_style(db, input_.style_code)
             plan = build_plan(input_, tools, style)
             base = current_version(db, trip)
@@ -669,7 +679,7 @@ def handle_message(db: Session, conversation: Conversation, user: User, text: st
 
     # 先持久化本轮消息与槽位，避免工具日志写入与主事务争抢写锁
     db.commit()
-    tools = collect(_tool_request(input_), f"TRACE{datetime.now():%Y%m%d%H%M%S}{conversation.id}", conversation.id, None)
+    tools = collect(_tool_request(input_), _tool_trace_id(conversation), conversation.id, None)
     style = get_style(db, input_.style_code)
     plan = build_plan(input_, tools, style)
     # 先让模型解读，再落库：模型调用可能耗时十几秒，不能把写事务一直挂在这里
