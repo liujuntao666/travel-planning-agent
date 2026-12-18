@@ -1,6 +1,13 @@
 # 行程持久化与版本管理：把引擎产出的 plan 落成 Trip/TripDay/TripItem 等结构化表，并维护版本快照。
 # 输入是 plan 字典或编辑指令，输出序列化后的行程 JSON；是对话链路与手动编辑共用的写入入口。
 # 关键不变量：任何一次变更都产生新版本且只有一个 current_flag=1，旧版本只读保留，回滚即切换 current_flag。
+# ══════════════════════════════════════════════════════════════════
+# 数据持久化：版本、事务与并发保护
+# (11) 逻辑外键校验：add_item 查 Poi、replace_hotel 查 Hotel 与房量；
+# (12) 事务边界：版本头 + 明细表 + current_flag 在同一事务；路由统一 commit。
+#      编辑前先 _recalc_plan，有 ERROR 直接抛 409，不写新版本；
+#      只能编辑 current_flag=1 的版本，防止拿着旧版本行 id 覆盖新版本。
+# ══════════════════════════════════════════════════════════════════
 import copy
 import uuid
 from datetime import date, datetime
@@ -72,6 +79,7 @@ def save_version(db: Session, trip: Trip, plan: dict, change_type: str, summary:
     明细表（day/item/lodging/transport）是为了查询与编辑时能按行定位而做的冗余展开。
     base_version_id 记录「从哪一版改来」，用于版本对比与追溯。
     """
+    # 版本号在事务内取 max+1，写入新版本快照后同步 current_flag 和 Trip 摘要
     version_no = (db.scalar(
         select(func.max(TripVersion.version_no)).where(TripVersion.trip_id == trip.id)
     ) or 0) + 1
@@ -402,6 +410,7 @@ def _resolve_item_row(db: Session, trip: Trip, item_id: int) -> tuple[TripItem, 
 
     这一步是并发保护：若用户拿着旧版本的行 id 来改，说明其视图已过期，直接 409 让其刷新。
     """
+    # 并发控制——只允许编辑当前生效版本，旧版本行 id 直接 409
     item = db.scalar(select(TripItem).where(TripItem.id == item_id, TripItem.deleted == 0))
     if not item:
         raise NotFoundError("行程条目不存在")
@@ -451,6 +460,7 @@ def _save_edit(db: Session, trip: Trip, plan: dict, change_type: str, summary: s
 
     拒绝而非自动修复，是因为时段冲突需要用户决定改哪个，系统不能替他做取舍。
     """
+    # 先重算预算/校验，出现 ERROR 直接抛 409，禁止脏数据落库
     base = current_version(db, trip)
     _recalc_plan(db, trip, plan)
     if any(i["level"] == "ERROR" for i in plan["issues"]):
@@ -521,6 +531,7 @@ def add_item(db: Session, trip: Trip, payload: dict) -> dict:
 
     未给时间时默认 10:00 起、时长 90 分钟，随后由重排与校验决定最终位置。
     """
+    # 逻辑外键校验——景点条目必须查得到 Poi 才能写入 ref_id
     plan = copy.deepcopy(current_version(db, trip).content_json)
     day = next((d for d in plan["days"] if d["day_index"] == payload["day_index"]), None)
     if not day:
@@ -565,6 +576,7 @@ def replace_hotel(db: Session, trip: Trip, lodging_id: int, hotel_id: int) -> di
 
     房量不足直接拒绝，因为此时换房等于给用户一个订不到的房间。
     """
+    # 逻辑外键校验——酒店必须存在且有房量，不允许写入悬空引用
     lodging = db.scalar(select(TripLodging).where(TripLodging.id == lodging_id, TripLodging.deleted == 0))
     if not lodging:
         raise NotFoundError("住宿安排不存在")

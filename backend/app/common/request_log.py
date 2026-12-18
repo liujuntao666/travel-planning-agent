@@ -1,4 +1,9 @@
 """请求级访问日志：用 trace_id 串联同一请求内的业务日志与响应头。"""
+# ══════════════════════════════════════════════════════════════════
+# 日志与异常定位
+# (6) 每个 HTTP 请求生成一个 trace_id，写入 ContextVar 与响应头 X-Trace-Id；
+#     访问日志、业务日志都用同一个 trace_id，可以快速定位某次请求的完整链路。
+# ══════════════════════════════════════════════════════════════════
 import time
 from contextvars import ContextVar
 from uuid import uuid4
@@ -32,6 +37,7 @@ class RequestLogMiddleware:
             return
 
         trace_id = uuid4().hex[:16]
+        # trace_id 进入请求上下文，同时作为响应头返回给前端
         token = _trace_id_context.set(trace_id)
         path = scope.get("path", "")
         method = scope.get("method", "-")

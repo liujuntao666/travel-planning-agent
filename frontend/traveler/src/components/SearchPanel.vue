@@ -1,4 +1,9 @@
 <script setup lang="ts">
+// ══════════════════════════════════════════════════════════════════
+// 全文检索前端
+// 搜索框 300ms 防抖；seq 请求序号防止旧响应覆盖新结果；
+// 打开弹窗先查 /search/status；顶部徽标显示当前是 Elasticsearch 还是数据库兜底。
+// ══════════════════════════════════════════════════════════════════
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/client'
 import type { SearchItem, SearchStatus } from '../api/types'
@@ -40,6 +45,7 @@ async function doSearch() {
     return
   }
   const current = ++seq
+  // 只有 current === seq 的最后一次请求才更新界面，解决输入竞态
   loading.value = true
   error.value = ''
   try {
@@ -61,6 +67,7 @@ async function doSearch() {
   }
 }
 
+// 输入防抖 300ms，避免每敲一个字都打一次 ES；切换分类立即查
 // 输入防抖：停顿 300ms 才发请求；切换分类时立即查询
 const debouncedSearch = debounce(doSearch, 300)
 
@@ -85,6 +92,7 @@ function metricLabel(item: SearchItem): string {
 }
 
 onMounted(async () => {
+  // 打开面板时查询后端状态，显示 Elasticsearch / 数据库兜底
   window.addEventListener('keydown', onKeydown)
   await nextTick()
   inputEl.value?.focus()

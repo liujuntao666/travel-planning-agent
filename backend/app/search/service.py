@@ -6,6 +6,18 @@
 - 索引内容与资源接口同源，支持景点/酒店/餐饮/锦囊四类聚合搜索；
 - 资源变化不频繁，采用「启动 + 定时全量重建索引」而不是逐条双写，逻辑更简单、结果可重放。
 """
+# ══════════════════════════════════════════════════════════════════
+# 全文检索
+# ── 实现说明 ────────────────────────────────────────────────────
+#   * 索引与数据库一致性：启动时全量重建，之后每 10 分钟重建；索引不存在时自动创建。
+#   * 分页：_search_es 使用 from/size；需要深分页时改用 search_after，并补充唯一排序键与 PIT。
+#   * 分词器：ES 内置 ngram（2~4 字），不依赖 IK 插件。
+#   * 相关性排序：multi_match 字段权重 + operator=and；字段类型在 mappings 中定义。
+# ── 当前边界 ────────────────────────────────────────────────────
+#   * 当前未实现 search_after，只支持普通 from/size 分页；
+#   * 删除不同步、mapping 变更需重建；后续可用版本化索引 + alias 原子切换；
+#   * ES 未配置/故障时自动回退数据库 LIKE，接口仍返回 200。
+# ══════════════════════════════════════════════════════════════════
 import json
 import time
 from datetime import datetime
@@ -89,6 +101,7 @@ def _client(timeout: float | None = None) -> httpx.Client:
 
 
 def _ensure_index(client: httpx.Client) -> None:
+    # 索引不存在才创建；已有索引不删，避免每次重建都丢数据
     index = settings.elasticsearch_index
     head = client.head(f"/{index}")
     if head.status_code == 404:
@@ -99,6 +112,7 @@ def _ensure_index(client: httpx.Client) -> None:
 
 def _resource_docs(db: Session):
     """把四类资源摊平成待索引文档；文档 id 用「类型:主键」，重复重建幂等。"""
+    # 文档 id 用 类型:主键（poi:1 / hotel:3），_bulk 写入天然幂等
     now = datetime.now().isoformat(timespec="seconds")
     for row in db.scalars(select(Poi).where(Poi.deleted == 0)):
         yield {
@@ -178,6 +192,7 @@ def _resource_docs(db: Session):
 
 def refresh_search_index() -> dict:
     """全量重建 ES 索引：启动时调用一次，之后由定时任务周期刷新。"""
+    # 全量重建入口；启动、每 10 分钟、管理员手动都走这里
     if not _es_enabled():
         return {"enabled": False, "indexed": 0}
     started = time.perf_counter()
@@ -242,6 +257,7 @@ def refresh_search_index_with_retry(attempts: int = 5, delay_s: float = 3.0) -> 
 
 def _db_items(db: Session, keyword: str, kind: str | None) -> list[dict]:
     """数据库兜底：对四类资源做 LIKE 匹配，按「名称精确 > 前缀 > 包含 > 评分」排序。"""
+    # ES 不可用时回退到 MySQL LIKE，按名称匹配程度手工打分
     items: list[dict] = []
 
     def add(resource_type: str, row, name: str, city, category, content, summary,
@@ -347,6 +363,7 @@ def _es_item(hit: dict) -> dict:
 
 
 def _search_es(keyword: str, kind: str | None, page: int, page_size: int) -> dict:
+    # 相关性排序 = 字段权重（name^5 等）+ operator=and + filter + _score/rating 排序
     body: dict = {
         "track_total_hits": True,
         "query": {
@@ -363,6 +380,8 @@ def _search_es(keyword: str, kind: str | None, page: int, page_size: int) -> dic
                 }],
             }
         },
+        # 当前是 from/size 普通分页；深分页才改 search_after
+        # （search_after 需要唯一排序 tiebreaker，现有 _score+rating 并列多，要补 resource_id）
         "from": (page - 1) * page_size,
         "size": page_size,
         "sort": [{"_score": {"order": "desc"}},
@@ -389,6 +408,7 @@ def _search_es(keyword: str, kind: str | None, page: int, page_size: int) -> dic
 def search_resources(keyword: str, kind: str | None = None, page: int = 1,
                      page_size: int = 10) -> dict:
     """统一搜索入口：ES 优先，失败或未启用时回退数据库。"""
+    # ES 启用且关键词>=2 走 ES；单字、未配置、异常都自动回退数据库
     keyword = (keyword or "").strip()
     if not keyword:
         return {"items": [], "total": 0, "backend": "db", "degraded": False,
@@ -419,6 +439,7 @@ def search_resources(keyword: str, kind: str | None = None, page: int = 1,
 
 def search_status() -> dict:
     """搜索后端状态：ES 是否可用、索引文档数；前端/运维可据此判断降级。"""
+    # 状态接口，前端用来显示「Elasticsearch / 数据库兜底」
     index = settings.elasticsearch_index
     if not _es_enabled():
         return {"backend": "db", "available": False, "index": index, "docs": 0,

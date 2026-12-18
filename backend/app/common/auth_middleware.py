@@ -3,6 +3,13 @@
 只拦截 api_prefix 下的非白名单路径；OPTIONS 预检直接放行，否则浏览器预检会被 401 卡住。
 校验通过后把 user_id/role 写入 request.state，供路由与日志复用。
 """
+# ══════════════════════════════════════════════════════════════════
+# 过滤器（鉴权中间件）
+# (8) 本项目没有 Shiro/Spring Security；用 Starlette 中间件实现等价的过滤链。
+#     白名单放行登录/验证码/文档，其余请求必须同时满足：
+#     令牌签名有效 + Redis 会话存在 + 会话里的 user_id 与令牌 sub 一致。
+#     之所以还要查 Redis 会话，是因为无状态令牌本身无法主动踢下线。
+# ══════════════════════════════════════════════════════════════════
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
@@ -13,6 +20,7 @@ from app.common.security import decode_token
 
 # 精确匹配的白名单：登录注册、找回密码、健康检查与文档入口
 # 注意是整串相等而非前缀匹配，新增子路径需显式登记
+# 白名单是精确匹配；/public/ 前缀则按分享令牌免登录，令牌本身即凭证
 WHITELIST = {
     "/health",
     "/",
@@ -30,6 +38,7 @@ WHITELIST = {
 
 class AuthMiddleware(BaseHTTPMiddleware):
     """全局鉴权中间件：在进入路由前完成令牌与会话校验，失败直接短路返回 401。"""
+    # 进入路由前先过这层过滤器，失败直接 401，不进入业务代码
     async def dispatch(self, request, call_next):
         """对受保护路径做令牌+会话双校验，未通过直接返回 401 而不进入路由。"""
         path = request.url.path

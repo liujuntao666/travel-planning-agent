@@ -380,6 +380,7 @@ export const api = {
       },
     }),
 
+  // 前端统一走 /search 和 /search/status；
   // 全文搜索：ES 不可用时后端自动降级为数据库 LIKE，degraded 标记当前数据源。
   search: (keyword: string, type?: SearchItem['type']) =>
     request<SearchResult>('/search', {
