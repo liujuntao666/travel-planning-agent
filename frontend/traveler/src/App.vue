@@ -989,6 +989,7 @@ onMounted(async () => {
         <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="openExplore">
           景点酒店
         </button>
+        <!-- 侧栏搜索入口，打开 SearchPanel 弹窗 -->
         <button type="button" class="new-chat-btn new-chat-btn--ghost" :disabled="streaming" @click="searchOpen = true">
           搜索资源
         </button>
@@ -1111,6 +1112,7 @@ onMounted(async () => {
 
       <ExplorePanel v-if="exploreOpen" @close="exploreOpen = false" />
 
+      <!-- 搜索弹窗，组件在 components/SearchPanel.vue -->
       <SearchPanel v-if="searchOpen" @close="searchOpen = false" />
 
       <FileUploadPanel v-if="filesOpen" @close="filesOpen = false" />

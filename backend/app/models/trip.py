@@ -4,6 +4,13 @@
 Trip 上的 current_version_no 指向当前生效版本，历史版本保留以便回滚。
 天/条目/住宿挂在版本下，交通挂在版本下，导出记录同时引用行程与版本。
 """
+# ══════════════════════════════════════════════════════════════════
+# 行程表设计与逻辑外键
+# (11) 行程主链：Trip → TripVersion → TripDay → TripItem/TripLodging；
+#      版本快照 content_json 与明细表是有意冗余；
+#      TripItem.ref_id 是多态引用（POI/餐厅/酒店），所以不建物理外键，
+#      由 itinerary/service.py 负责查库校验。
+# ══════════════════════════════════════════════════════════════════
 from datetime import date, datetime, time
 
 from sqlalchemy import (
@@ -69,11 +76,14 @@ class TripVersion(Base, PKMixin, AuditMixin):
     change_type: Mapped[str] = mapped_column(String(32), nullable=False, default="INIT", server_default="INIT")
     change_summary: Mapped[str | None] = mapped_column(String(512))
     # 指向上一个版本，形成可追溯的版本链，便于差异对比与回滚
+    # base_version_id 形成版本链，回滚/对比时能追溯来源
     base_version_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("t_trip_version.id")
     )
+    # content_json 是整棵行程快照；与下面的明细表同时保存是有意冗余
     content_json: Mapped[dict | None] = mapped_column(JSON)
     total_cost: Mapped[float | None] = mapped_column(Numeric(12, 2))
+    # 同一行程由业务保证至多一个 current_flag=1，编辑只允许当前生效版本
     current_flag: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")
     valid_flag: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")  # 0 表示已作废
 
@@ -102,6 +112,7 @@ class TripItem(Base, PKMixin, AuditMixin):
     )
     period: Mapped[str] = mapped_column(String(16), nullable=False)
     item_type: Mapped[str] = mapped_column(String(16), nullable=False, default="POI", server_default="POI")
+    # 逻辑外键（多态）；没有物理 FK，由 add_item / replace_hotel 等服务层代码校验存在性
     ref_id: Mapped[int | None] = mapped_column(BigInteger)  # 指向 POI/餐厅等资源，跨库不加外键
     ref_name: Mapped[str | None] = mapped_column(String(128))
     start_time: Mapped[time | None] = mapped_column(Time)

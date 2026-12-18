@@ -4,6 +4,15 @@
 中间件按 幂等 -> 鉴权 -> CORS 注册，Starlette 中后注册者位于外层，
 所以真实请求流向是 CORS -> 鉴权 -> 幂等 -> 路由。
 """
+# ══════════════════════════════════════════════════════════════════
+# 项目搭建与数据持久化 —— 应用入口
+# 本项目是 FastAPI，不是 Spring Boot；“启动类”是 app.main:app，
+# 启动流程在下面的 lifespan 中：
+#   日志 → 建目录 → 建表 → RBAC 种子 → 定时任务 → ES 索引 → 事件消费者
+#   异常处理：422 参数错误中文化 + AppError/HTTPException 统一 JSON
+#   过滤器：幂等 → 鉴权 → 访问日志 → CORS（后注册的在外层）
+#   前后端连通：/docs、/health、/api/v1 路由，前端通过 VITE_API_BASE 或 Nginx 代理访问
+# ══════════════════════════════════════════════════════════════════
 import asyncio
 from contextlib import asynccontextmanager
 
@@ -46,6 +55,7 @@ from app.search.service import refresh_search_index_with_retry
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     """启动钩子：日志只配置一次，建表与种子都幂等，可安全重复执行。"""
+    # 启动顺序不能乱；建表和 RBAC 种子都幂等，重复启动不会产生脏数据
     setup_logging()
     settings.export_dir.mkdir(parents=True, exist_ok=True)  # 静态目录须在 mount 之前存在
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
@@ -74,6 +84,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# 过滤器链（中间件）注册顺序有讲究。
 # 先注册的在内层：幂等只对已通过鉴权的写请求生效，避免匿名请求占用幂等记录
 app.add_middleware(IdempotencyMiddleware)
 # 注册顺序决定执行顺序：后注册的在外层，CORS 必须最外层以覆盖 401 响应
@@ -168,14 +179,17 @@ async def validation_error_handler(_: object, exc: RequestValidationError) -> JS
     )
 
 
+# 业务异常、HTTP 异常、参数校验异常三类统一从这里出口（未捕获 500 由框架默认处理）
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(HTTPException, http_error_handler)
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 
+# 导出文件指向静态目录，由反向代理/静态文件服务直接读取
 # 导出的行程文件走静态目录直链，省去额外的下载接口与鉴权绕行
 settings.export_dir.mkdir(parents=True, exist_ok=True)
 app.mount(settings.static_mount, StaticFiles(directory=settings.export_dir), name="static")
 
+# 路由统一加 /api/v1 前缀；权限依赖在各路由模块里声明
 app.include_router(auth.router, prefix=settings.api_prefix)
 app.include_router(public.router, prefix=settings.api_prefix)
 app.include_router(admin.router, prefix=settings.api_prefix)
@@ -193,6 +207,7 @@ app.include_router(ops.router, prefix=settings.api_prefix)
 @app.get("/health")
 def health() -> dict:
     """健康检查：DB 探活失败时返回 degraded 而非 5xx，便于探针区分「可用但降级」。"""
+    # 健康检查不抛 500，DB 不通时返回 degraded，方便探针和排障
     db_ok = True
     try:
         with engine.connect() as conn:

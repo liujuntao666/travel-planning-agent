@@ -3,6 +3,11 @@
 环境变量文件按 (.env, ../deploy/.env) 顺序加载，后者覆盖前者；
 settings 是模块级单例，进程内只解析一次，运行期不热更新。
 """
+# ══════════════════════════════════════════════════════════════════
+# 配置中心
+# (2)(13) 数据库、Redis、ES、上传/导出目录全部由环境变量覆盖；
+#         settings 是进程级单例；路径以 BASE_DIR 为基准，本地/容器只改环境变量或挂载。
+# ══════════════════════════════════════════════════════════════════
 from functools import lru_cache
 from pathlib import Path
 
@@ -38,6 +43,7 @@ class Settings(BaseSettings):
 
     # 全文搜索：ES 可用时走 Elasticsearch，未配置/不可用时自动降级为数据库 LIKE
     # docker compose 会注入 ELASTICSEARCH_URL=http://elasticsearch:9200
+    # ES 地址、索引名、超时、后端开关都在这里配置
     elasticsearch_url: str = ""
     elasticsearch_index: str = "travel_resources"
     elasticsearch_timeout_s: float = 3.0
@@ -122,6 +128,7 @@ class Settings(BaseSettings):
     max_page_size: int = 100
 
     # 导出
+    # 导出目录基于代码位置推导，容器内由 export-data 卷持久化
     export_dir: Path = BASE_DIR / "var" / "exports"
     # 导出文件对外 URL 前缀：为空时同源 /static 由 Caddy 直读共享卷；
     # 填 CDN 域名（如 https://cdn.example.com/traveler-static）后，
@@ -130,6 +137,7 @@ class Settings(BaseSettings):
     export_cdn_url: str = ""
 
     # 文件上传：分片落盘 + 元数据入库，默认单文件 50MB，分片 2MB
+    # 上传路径可配置；当前 compose 只挂了导出卷，生产应再挂 upload 卷
     upload_dir: Path = BASE_DIR / "var" / "uploads"
     upload_max_bytes: int = 50 * 1024 * 1024
     upload_default_chunk_size: int = 2 * 1024 * 1024
@@ -169,6 +177,7 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     """进程内缓存配置实例，避免每次导入都重复读环境变量与 .env 文件。"""
+    # 单例模式——配置只解析一次，避免反复读取环境变量和 .env
     return Settings()
 
 

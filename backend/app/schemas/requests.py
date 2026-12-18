@@ -3,6 +3,12 @@
 时间统一用 HH:MM 或 HH:MM:SS 字符串，跨字段约束（结束晚于开始、ref_id/ref_name 二选一）
 放在 model_validator 里，保证进入服务层的数据已经是自洽的。
 """
+# ══════════════════════════════════════════════════════════════════
+# 接口参数校验
+# (1) Pydantic 字段校验：类型、长度、正则、枚举；
+#     model_validator 做跨字段校验（时间范围、ref_id/ref_name 二选一）；
+#     422 的英文报错由 main.py 的 handler 翻译成中文。
+# ══════════════════════════════════════════════════════════════════
 from datetime import date, time
 from typing import Literal
 
@@ -20,6 +26,7 @@ def _parse_time(value: str) -> time:
 
 
 def _check_time_range(start: str | None, end: str | None) -> None:
+    # 跨字段校验，结束时间必须晚于开始时间
     # 两端都传时才比较，允许只传一端；跨天场景不在这一层处理
     if start and end and _parse_time(end) <= _parse_time(start):
         raise ValueError("end_time 必须晚于 start_time")
@@ -85,6 +92,7 @@ class ItemAddIn(BaseModel):
     @model_validator(mode="after")
     def check_payload(self):
         _check_time_range(self.start_time, self.end_time)
+        # ref_id 和 ref_name 至少提供一个，保证条目能定位到资源
         # 条目必须能定位到资源：要么给 id（库内），要么给名称（自由输入）
         if self.ref_id is None and not (self.ref_name or "").strip():
             raise ValueError("ref_id 与 ref_name 至少提供一个")

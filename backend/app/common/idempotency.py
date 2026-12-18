@@ -4,6 +4,13 @@
 或删除占位（失败/非 JSON/抛异常），后者是为了让客户端能安全重试。
 只处理写方法，且位于鉴权内层，因此能解析出 sub 作为记录归属人。
 """
+# ══════════════════════════════════════════════════════════════════
+# 幂等中间件（并发控制 / 过滤器）
+# (8)(10) 写请求必须带 Idempotency-Key；同一个 key + 同一个请求体只执行一次。
+# 状态机：无记录 → PROCESSING（先占位）→ DONE（仅 2xx JSON 落盘）；
+# 失败/非 JSON/抛异常则删除占位，让客户端可以安全重试。
+# 成功结果保存在 t_idempotency_record，重复请求可以回放响应。
+# ══════════════════════════════════════════════════════════════════
 import hashlib
 import json
 from datetime import datetime, timedelta
@@ -108,6 +115,7 @@ class IdempotencyMiddleware:
 
     async def __call__(self, scope, receive, send):
         """写请求幂等控制：缺 key 报错、key 复用校验、PROCESSING 拦截、成功后回放。"""
+        # 只处理写方法；SSE、登录等白名单直接透传，避免影响流式响应
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
 

@@ -9,6 +9,12 @@ Caddy/nginx 直接从共享卷读取 /static 下的文件，不占用 Python wor
   避免一次导出失败拖垮整个请求。
 - 中文字体依赖运行环境，长图渲染缺字体时直接报 EXPORT_FONT_MISSING。
 """
+# ══════════════════════════════════════════════════════════════════
+# 本地文件存储与访问适配
+# (13) 导出目录和静态访问前缀来自 config；导出文件写入 export_dir；
+#      file_url 优先走 CDN，未配置时回退 /static；
+#      字体按 Windows/Linux 候选路径探测；生成失败只记状态，不向上抛异常。
+# ══════════════════════════════════════════════════════════════════
 import html
 import math
 import uuid
@@ -293,6 +299,7 @@ def generate_export(db: Session, trip: Trip, fmt: str) -> TripExport:
     plan = serialize_trip(db, trip, version)
     # 文件名 = EXP + 时间戳 + 4 位随机串，既按时间可排序又避免并发重名
     export_no = f"EXP{datetime.now():%Y%m%d%H%M%S}{uuid.uuid4().hex[:4].upper()}"
+    # 路径不写死，统一从 settings.export_dir 取，换环境只改配置或挂卷
     # 确保导出目录存在；file_url 走静态挂载，由反向代理直接读取
     settings.export_dir.mkdir(parents=True, exist_ok=True)
     path = settings.export_dir / f"{export_no}.{FORMAT_EXT[fmt]}"
@@ -321,6 +328,7 @@ def generate_export(db: Session, trip: Trip, fmt: str) -> TripExport:
             )
             pages = 1
         # 优先走 CDN（源站回源或 OSS 源站都可），未配置时回退到同源 static_mount
+        # 配置了 EXPORT_CDN_URL 就返回 CDN 地址，否则走同源 /static
         if getattr(settings, "export_cdn_url", ""):
             record.file_url = f"{settings.export_cdn_url.rstrip('/')}/{path.name}"
         else:
