@@ -42,6 +42,9 @@ services:
     # 可选组件：默认不启动，检索自动降级为数据库 LIKE。
     # 需要演示 ES 时：docker compose --profile search up -d，并在 .env 设 SEARCH_BACKEND=auto
     profiles: ["search"]
+    # 只绑定本机回环地址，供 Elasticvue 等桌面管理工具连接；不对外网暴露
+    ports:
+      - "127.0.0.1:${ELASTICSEARCH_PORT:-9200}:9200"
     environment:
       - discovery.type=single-node
       - xpack.security.enabled=false

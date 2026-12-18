@@ -25,6 +25,7 @@ docker compose up -d --build      # clone 后可直接执行，不需要任何�
 - 查看日志：`docker compose logs -f backend`
 - 停止并保留数据：`docker compose down`；清库重来：`docker compose down -v`
 - 降级演练：在 `.env` 中设 `TOOL_OFFLINE=true` 后重启后端，行程会标注「信息待确认」
+- ES（需要演示全文检索时）：`docker compose --profile search up -d`；本机 `http://127.0.0.1:9200` 供 Elasticvue 等桌面管理工具连接，不启动 search profile 时检索自动降级为数据库 LIKE
 - 离线答辩机：`.\save-images.ps1` 导出 `deploy-images.tar`，在目标机执行 `.\load-images.ps1` 导入并启动
 
 ## 本地 HTTPS（自签证书）
@@ -102,4 +103,3 @@ aws s3 sync dist/assets s3://your-bucket/traveler/assets --cache-control "public
 5. 跨域：CDN 域名与站点域名不同，需在 CDN 侧开启 CORS（`Access-Control-Allow-Origin` 为站点域名），否则字体、sourcemap 等资源会被浏览器拦截。
 
 6. 回源兜底：源站 Nginx 保留 `/assets/` 的 `try_files` 与长缓存配置，CDN 未命中时仍可正常返回，不需要改 `nginx.conf`。
-
