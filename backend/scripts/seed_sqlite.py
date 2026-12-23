@@ -60,10 +60,13 @@ def main() -> None:
         raise SystemExit(f"仅用于 SQLite，当前 DATABASE_URL={engine.url}")
 
     init_db()
-    sql = (ROOT_DIR / "deploy" / "mysql" / "init" / "02_init_data.sql").read_text(encoding="utf-8")
-    statements = [
-        s for s in split_statements(sql) if s.lstrip().upper().startswith("INSERT")
-    ]
+    # 依次导入 02 基础数据与 03 本地资源，任一脚本里的 INSERT 都按语句拆分执行
+    statements = []
+    for name in ("02_init_data.sql", "03_local_resources.sql"):
+        sql = (ROOT_DIR / "deploy" / "mysql" / "init" / name).read_text(encoding="utf-8")
+        statements.extend(
+            s for s in split_statements(sql) if s.lstrip().upper().startswith("INSERT")
+        )
     with engine.begin() as conn:
         for statement in statements:
             conn.exec_driver_sql(statement.replace("`", ""))

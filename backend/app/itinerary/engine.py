@@ -27,6 +27,8 @@ EVENING = (19 * 60 + 30, 21 * 60 + 30)
 LUNCH = (12 * 60, 13 * 60 + 30)
 DINNER = (18 * 60, 19 * 60 + 30)
 MEAL_MINUTES = 90
+# 需要午休的风格（亲子/家庭）在午餐后插入的固定休息时长
+NAP_MINUTES = 60
 
 
 @dataclass
@@ -414,6 +416,16 @@ def build_plan(input_: PlanInput, tools: ToolBundle, style: StyleConfig) -> dict
                 add_meal(cursor, "午餐")
                 lunch_done = True
                 cursor += MEAL_MINUTES
+                # 风格要求午休时，午餐后固定休息 1 小时，后续点位整体顺延，避免下午连续赶路
+                if style.nap_required:
+                    add_item(
+                        period="NOON", item_type="REST", ref_name="午休",
+                        start_time=from_minutes(cursor),
+                        end_time=from_minutes(cursor + NAP_MINUTES),
+                        duration_min=NAP_MINUTES, travel_min=0,
+                        note="按所选风格安排 1 小时午休",
+                    )
+                    cursor += NAP_MINUTES
             if not dinner_done and DINNER[0] <= cursor < DINNER[1]:
                 add_meal(cursor, "晚餐")
                 dinner_done = True
@@ -451,6 +463,19 @@ def build_plan(input_: PlanInput, tools: ToolBundle, style: StyleConfig) -> dict
             lunch_begin = _find_gap(LUNCH[0], min(LUNCH[1] + 60, end_min))
             if lunch_begin is not None:
                 add_meal(lunch_begin, "午餐")
+                # 补出来的午餐同样要留午休，且必须落在当天结束前、不与已有条目重叠
+                if style.nap_required:
+                    nap_begin = lunch_begin + MEAL_MINUTES
+                    if nap_begin + NAP_MINUTES <= end_min and _window_free(
+                        (nap_begin, nap_begin + NAP_MINUTES)
+                    ):
+                        add_item(
+                            period="NOON", item_type="REST", ref_name="午休",
+                            start_time=from_minutes(nap_begin),
+                            end_time=from_minutes(nap_begin + NAP_MINUTES),
+                            duration_min=NAP_MINUTES, travel_min=0,
+                            note="按所选风格安排 1 小时午休",
+                        )
         if not dinner_done:
             dinner_begin = _find_gap(DINNER[0], min(EVENING[1], end_min))
             if dinner_begin is not None:

@@ -607,7 +607,7 @@ def replace_hotel(db: Session, trip: Trip, lodging_id: int, hotel_id: int) -> di
 
 
 def replan(db: Session, trip: Trip) -> dict:
-    """AI 重新排布：保留显式点位，按时段顺延并复核预算。
+    """智能重排（规则）：保留显式点位，按时段顺延并复核预算，不调用大模型。
 
     含交通的天整体跳过——交通时刻是外部事实，重排时间会与班次冲突；
     其余天从 9:00 起依次顺延，条目间留 15 分钟缓冲，餐点按 12:00 / 18:00 归位。
@@ -629,7 +629,7 @@ def replan(db: Session, trip: Trip) -> dict:
             cursor = start + duration + 15
     _recalc_plan(db, trip, plan)
     base = current_version(db, trip)
-    save_version(db, trip, plan, "AI_RERANK", "AI 重新排布：时段顺延、预算复核", base_version_id=base.id)
+    save_version(db, trip, plan, "AI_RERANK", "智能重排（规则）：时段顺延、预算复核", base_version_id=base.id)
     return serialize_trip(db, trip)
 
 

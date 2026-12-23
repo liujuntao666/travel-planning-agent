@@ -265,6 +265,8 @@ export interface ExportRecord {
   format: string
   format_label?: string
   file_url: string | null
+  // 带签名的短时下载地址；为空表示文件已清理或导出失败
+  download_url?: string | null
   file_size?: number | null
   page_count?: number | null
   degrade_notice_count?: number | null

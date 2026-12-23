@@ -232,6 +232,15 @@ def _parse_days(value: str) -> tuple[int, int]:
     return days, max(0, days - 1)
 
 
+def _number_of(value: str | None, default: float) -> float:
+    """从槽位文本里取第一个数字：模型常返回「2人」「5000元」，规则侧只存纯数字。
+
+    解析不到数字时返回默认值，避免脏槽位把排期与预算算崩。
+    """
+    match = re.search(r"\d+(?:\.\d+)?", value or "")
+    return float(match.group()) if match else default
+
+
 def resolve_cities(db: Session, raw: str) -> list[str]:
     """把用户填的目的地解析成城市列表，最多 3 个。
 
@@ -272,9 +281,10 @@ def _plan_input_from_slots(db: Session, slots: dict[str, str],
         return None
     days, _ = _parse_days(slots.get("NIGHTS", "3天2晚"))
     days = max(1, min(days, settings.max_day_count))
-    people = int(float(slots.get("PEOPLE") or 2))
+    people = int(_number_of(slots.get("PEOPLE"), 2))
     people = max(1, min(people, settings.max_people))
-    budget = float(slots["BUDGET"]) if slots.get("BUDGET") else None
+    budget = _number_of(slots.get("BUDGET"), 0.0) if slots.get("BUDGET") else None
+    budget = budget if budget and budget > 0 else None
     taboos = [t for t in (slots.get("TABOO") or "").split(",") if t]
     return PlanInput(
         origin=slots["ORIGIN"],

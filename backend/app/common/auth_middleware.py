@@ -33,6 +33,8 @@ WHITELIST = {
     f"{settings.api_prefix}/auth/password/forgot",
     f"{settings.api_prefix}/auth/password/reset",
     f"{settings.api_prefix}/users/login",
+    # 导出下载用短时签名令牌自证身份，URL 本身即凭证，不需要再登录
+    f"{settings.api_prefix}/exports/download",
 }
 
 

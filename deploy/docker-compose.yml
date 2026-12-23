@@ -105,6 +105,8 @@ services:
         required: false
     environment:
       DATABASE_URL: mysql+pymysql://travel:${MYSQL_PASSWORD:-travel_dev}@mysql:3306/travel_planning?charset=utf8mb4
+      # 容器内必须指向 redis 服务名；留空会退化为进程内缓存，多实例共享失效
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       ELASTICSEARCH_URL: ${ELASTICSEARCH_URL:-http://elasticsearch:9200}
       SEARCH_BACKEND: ${SEARCH_BACKEND:-auto}
       SEARCH_REINDEX_INTERVAL_MIN: ${SEARCH_REINDEX_INTERVAL_MIN:-10}

@@ -68,9 +68,12 @@ MENUS = [
     ("admin_menus", "菜单管理", "admin", "/admin/menus", "menu", 2),
     ("admin_permissions", "接口权限", "admin", "/admin/permissions", "key", 3),
     ("admin_users", "用户授权", "admin", "/admin/users", "user", 4),
-    ("admin_logs", "工具日志", "admin", "/admin/logs", "log", 5),
-    ("admin_routes", "线路库", "admin", "/admin/routes", "map", 6),
-    ("admin_personas", "话术风格", "admin", "/admin/personas", "chat", 7),
+    ("admin_trips", "行程管理", "admin", "/admin/trips", "map", 5),
+    ("admin_conversations", "会话管理", "admin", "/admin/conversations", "chat", 6),
+    ("admin_exports", "导出记录", "admin", "/admin/exports", "log", 7),
+    ("admin_logs", "工具日志", "admin", "/admin/logs", "log", 8),
+    ("admin_routes", "线路库", "admin", "/admin/routes", "map", 9),
+    ("admin_personas", "话术风格", "admin", "/admin/personas", "chat", 10),
 ]
 
 PERMISSIONS = [
@@ -81,6 +84,9 @@ PERMISSIONS = [
     ("resource:read", "查询资源", "resource", "GET", "/api/v1/resources/pois"),
     ("export:create", "导出行程", "export", "POST", "/api/v1/trips/{trip_id}/exports"),
     ("system:log:read", "查看工具日志", "system", "GET", "/api/v1/tool-logs"),
+    ("system:trip:read", "查看全部行程", "system", "GET", "/api/v1/admin/trips"),
+    ("system:conversation:read", "查看全部会话", "system", "GET", "/api/v1/admin/conversations"),
+    ("system:export:read", "查看导出记录", "system", "GET", "/api/v1/admin/exports"),
     ("rbac:role:list", "角色列表", "rbac", "GET", "/api/v1/admin/roles"),
     ("rbac:role:create", "新增角色", "rbac", "POST", "/api/v1/admin/roles"),
     ("rbac:role:update", "修改角色", "rbac", "PATCH", "/api/v1/admin/roles/{id}"),
@@ -117,13 +123,23 @@ USER_PERMISSIONS = [
 
 ROLE_MENUS = {
     "ADMIN": [code for code, *_ in MENUS],
-    "OPERATOR": ["chat", "trips", "tips", "admin", "admin_logs", "admin_routes"],
+    "OPERATOR": [
+        "chat", "trips", "tips", "admin",
+        "admin_trips", "admin_conversations", "admin_exports",
+        "admin_logs", "admin_routes",
+    ],
     "USER": ["chat", "trips", "tips"],
 }
 
 ROLE_PERMISSIONS = {
     "ADMIN": [code for code, *_ in PERMISSIONS],
-    "OPERATOR": USER_PERMISSIONS + ["system:log:read", "ops:route:read"],
+    "OPERATOR": USER_PERMISSIONS + [
+        "system:log:read",
+        "system:trip:read",
+        "system:conversation:read",
+        "system:export:read",
+        "ops:route:read",
+    ],
     "USER": USER_PERMISSIONS,
 }
 

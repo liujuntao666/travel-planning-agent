@@ -5,12 +5,15 @@ import LoginView from './components/LoginView.vue'
 import MenuIcon from './components/MenuIcon.vue'
 import DashboardPage from './pages/DashboardPage.vue'
 import DataScreenPage from './pages/DataScreenPage.vue'
+import ConversationsPage from './pages/ConversationsPage.vue'
+import ExportsPage from './pages/ExportsPage.vue'
 import MenusPage from './pages/MenusPage.vue'
 import PersonasPage from './pages/PersonasPage.vue'
 import PermissionsPage from './pages/PermissionsPage.vue'
 import RolesPage from './pages/RolesPage.vue'
 import RoutesPage from './pages/RoutesPage.vue'
 import ToolLogsPage from './pages/ToolLogsPage.vue'
+import TripsPage from './pages/TripsPage.vue'
 import UsersPage from './pages/UsersPage.vue'
 import type { MenuNode } from './api/types'
 import { auth, logoutAccount, refreshMe, restoreSession } from './stores/auth'
@@ -196,6 +199,9 @@ onMounted(async () => {
         <MenusPage v-else-if="activePath === '/admin/menus'" />
         <PermissionsPage v-else-if="activePath === '/admin/permissions'" />
         <UsersPage v-else-if="activePath === '/admin/users'" />
+        <TripsPage v-else-if="activePath === '/admin/trips'" />
+        <ConversationsPage v-else-if="activePath === '/admin/conversations'" />
+        <ExportsPage v-else-if="activePath === '/admin/exports'" />
         <ToolLogsPage v-else-if="activePath === '/admin/logs'" />
         <RoutesPage v-else-if="activePath === '/admin/routes'" />
         <PersonasPage v-else-if="activePath === '/admin/personas'" />

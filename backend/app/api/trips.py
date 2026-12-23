@@ -11,11 +11,13 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.common.auth import get_current_user, get_owned_trip
+from app.common.config import settings
 from app.common.db import get_db
 from app.common.errors import ValidationError
 from app.common.pagination import PageParams, paginate
+from app.common.ratelimit import enforce
 from app.common.rbac import require_permission
-from app.export.service import FORMAT_LABEL, generate_export
+from app.export.service import FORMAT_LABEL, download_url, generate_export
 from app.itinerary.service import (
     activate_version,
     add_item,
@@ -406,7 +408,12 @@ def ai_replan(
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
 ) -> dict:
-    """触发 AI 重排：基于当前行程与画像重新生成方案，会写入新版本，需 trip:write。"""
+    """触发智能重排（规则）：按时段顺延与预算复核重排当前行程并写入新版本，需 trip:write。"""
+    # 重排会整份重算预算与时段，按用户限流，避免脚本连续触发
+    enforce(
+        f"gen:{current.id}", settings.gen_rate_limit, settings.gen_rate_window_s,
+        "重排过于频繁，请稍后再试",
+    )
     result = replan(db, get_owned_trip(db, trip_id, current))
     record_event(db, current.id, "replan", "trip", trip_id)
     db.commit()
@@ -424,6 +431,11 @@ def create_export(
     current: User = Depends(get_current_user),
 ) -> dict:
     """创建导出任务（PDF/长图/公众号文章），除 trip:read 外还需 export:create。"""
+    # 导出是 CPU/磁盘密集型操作，单独给更宽的窗口，防止一次性刷满磁盘
+    enforce(
+        f"export:{current.id}", settings.export_rate_limit, settings.export_rate_window_s,
+        "导出过于频繁，请稍后再试",
+    )
     trip = get_owned_trip(db, trip_id, current)
     record = generate_export(db, trip, payload.format)
     record_event(db, current.id, "export", "trip", trip.id)
@@ -433,6 +445,8 @@ def create_export(
         "export_no": record.export_no,
         "format": record.format,
         "file_url": record.file_url,
+        # 带签名的短时下载地址：前端可直接打开，不依赖 /static 公开目录
+        "download_url": download_url(record.id) if record.status == 2 else None,
         "file_size": record.file_size,
         "page_count": record.page_count,
         "degrade_notice_count": record.degrade_notice_count,

@@ -28,9 +28,14 @@ from app.common.rbac import (
     require_permission,
 )
 from app.common.redis_client import redis_backend
+from app.export.service import download_url
+from app.itinerary.service import serialize_trip
 from app.models import (
+    ChatMessage,
+    ChatThread,
     Conversation,
     Menu,
+    Message,
     Permission,
     Role,
     RoleMenu,
@@ -39,6 +44,7 @@ from app.models import (
     ToolCallLog,
     Trip,
     TripExport,
+    TripVersion,
     User,
     UserEvent,
     UserRole,
@@ -742,3 +748,232 @@ def user_authz(user_id: int, db: Session = Depends(get_db)) -> dict:
         "menus": authz.get("menus", []),
         "is_admin": authz.get("is_admin", False),
     }
+
+
+# ------------------------------------------------------------------ 业务数据（只读）
+# 运营只能看，不能改用户行程与消息；写操作仍走用户自己的 trips/conversations 接口。
+@router.get("/trips", dependencies=[Depends(require_permission("system:trip:read"))])
+def admin_trip_list(
+    keyword: str | None = Query(None, max_length=64),
+    status: int | None = Query(None, ge=0, le=9),
+    user_id: int | None = Query(None, ge=1),
+    archived: int | None = Query(None, ge=0, le=1),
+    page_params: PageParams = Depends(),
+    db: Session = Depends(get_db),
+) -> dict:
+    """后台行程列表：按标题/城市/编号搜索，可按状态、用户、归档过滤。"""
+    stmt = select(Trip).where(Trip.deleted == 0)
+    if keyword:
+        stmt = stmt.where(or_(
+            Trip.title.contains(keyword),
+            Trip.dest_cities.contains(keyword),
+            Trip.trip_no.contains(keyword),
+        ))
+    if status is not None:
+        stmt = stmt.where(Trip.status == status)
+    if user_id:
+        stmt = stmt.where(Trip.user_id == user_id)
+    if archived is not None:
+        stmt = stmt.where(Trip.archived_flag == archived)
+    page = paginate(
+        db, stmt, page_params,
+        allowed_sort={"id": Trip.id, "created_at": Trip.created_at, "day_count": Trip.day_count},
+        default_sort="id:desc",
+    )
+    owner_ids = {row.user_id for row in page["items"]}
+    owners = {
+        user.id: user
+        for user in db.scalars(select(User).where(User.id.in_(owner_ids)))
+    } if owner_ids else {}
+    page["items"] = [
+        {
+            "id": row.id,
+            "trip_no": row.trip_no,
+            "title": row.title,
+            "user_id": row.user_id,
+            "username": owners.get(row.user_id).username if owners.get(row.user_id) else None,
+            "origin_city": row.origin_city,
+            "dest_cities": row.dest_cities,
+            "day_count": row.day_count,
+            "night_count": row.night_count,
+            "people_count": row.people_count,
+            "budget_total": float(row.budget_total) if row.budget_total is not None else None,
+            "budget_level": row.budget_level,
+            "status": row.status,
+            "degrade_flag": row.degrade_flag,
+            "archived_flag": row.archived_flag,
+            "current_version_no": row.current_version_no,
+            "shared": bool(row.share_token),
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in page["items"]
+    ]
+    return page
+
+
+@router.get("/trips/{trip_id}",
+            dependencies=[Depends(require_permission("system:trip:read"))])
+def admin_trip_detail(trip_id: int, db: Session = Depends(get_db)) -> dict:
+    """后台行程详情：只读返回当前版本完整方案与版本摘要，用于客服排障。"""
+    trip = db.scalar(select(Trip).where(Trip.id == trip_id, Trip.deleted == 0))
+    if not trip:
+        raise NotFoundError("行程不存在")
+    owner = db.get(User, trip.user_id)
+    versions = db.scalars(
+        select(TripVersion)
+        .where(TripVersion.trip_id == trip.id, TripVersion.deleted == 0)
+        .order_by(TripVersion.version_no.desc())
+    ).all()
+    return {
+        "trip": {
+            "id": trip.id,
+            "trip_no": trip.trip_no,
+            "title": trip.title,
+            "user_id": trip.user_id,
+            "username": owner.username if owner else None,
+            "status": trip.status,
+            "archived_flag": trip.archived_flag,
+            "degrade_flag": trip.degrade_flag,
+            "current_version_no": trip.current_version_no,
+            "share_path": f"/?share={trip.share_token}" if trip.share_token else None,
+            "created_at": trip.created_at.isoformat() if trip.created_at else None,
+        },
+        "plan": serialize_trip(db, trip),
+        "versions": [
+            {
+                "id": v.id,
+                "version_no": v.version_no,
+                "change_type": v.change_type,
+                "change_summary": v.change_summary,
+                "total_cost": float(v.total_cost) if v.total_cost is not None else None,
+                "current_flag": v.current_flag,
+                "created_at": v.created_at.isoformat() if v.created_at else None,
+            }
+            for v in versions
+        ],
+    }
+
+
+@router.get("/conversations",
+            dependencies=[Depends(require_permission("system:conversation:read"))])
+def admin_conversation_list(
+    keyword: str | None = Query(None, max_length=64),
+    user_id: int | None = Query(None, ge=1),
+    page_params: PageParams = Depends(),
+    db: Session = Depends(get_db),
+) -> dict:
+    """后台规划会话列表：看用户问了什么、最后意图与消息量。"""
+    stmt = select(Conversation).where(Conversation.deleted == 0)
+    if keyword:
+        stmt = stmt.where(Conversation.title.contains(keyword))
+    if user_id:
+        stmt = stmt.where(Conversation.user_id == user_id)
+    page = paginate(
+        db, stmt, page_params,
+        allowed_sort={"id": Conversation.id, "last_message_at": Conversation.last_message_at},
+        default_sort="id:desc",
+    )
+    owner_ids = {row.user_id for row in page["items"]}
+    owners = {
+        user.id: user for user in db.scalars(select(User).where(User.id.in_(owner_ids)))
+    } if owner_ids else {}
+    page["items"] = [
+        {
+            "id": row.id,
+            "user_id": row.user_id,
+            "username": owners.get(row.user_id).username if owners.get(row.user_id) else None,
+            "title": row.title,
+            "last_intent": row.last_intent,
+            "message_count": row.message_count,
+            "current_trip_id": row.current_trip_id,
+            "last_message_at": row.last_message_at.isoformat() if row.last_message_at else None,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in page["items"]
+    ]
+    return page
+
+
+@router.get("/conversations/{conversation_id}/messages",
+            dependencies=[Depends(require_permission("system:conversation:read"))])
+def admin_conversation_messages(
+    conversation_id: int,
+    page_params: PageParams = Depends(),
+    db: Session = Depends(get_db),
+) -> dict:
+    """后台查看单个规划会话的消息明细；只读，不具备代发消息能力。"""
+    exists = db.scalar(
+        select(Conversation.id).where(
+            Conversation.id == conversation_id, Conversation.deleted == 0
+        )
+    )
+    if not exists:
+        raise NotFoundError("会话不存在")
+    stmt = select(Message).where(Message.conversation_id == conversation_id)
+    page = paginate(
+        db, stmt, page_params,
+        allowed_sort={"seq": Message.seq, "id": Message.id},
+        default_sort="seq:asc",
+    )
+    page["items"] = [
+        {
+            "id": row.id,
+            "seq": row.seq,
+            "role": row.role,
+            "content": row.content,
+            "intent": row.intent,
+            "latency_ms": row.latency_ms,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in page["items"]
+    ]
+    return page
+
+
+@router.get("/exports", dependencies=[Depends(require_permission("system:export:read"))])
+def admin_export_list(
+    format: str | None = Query(None, max_length=16),
+    status: int | None = Query(None, ge=1, le=3),
+    page_params: PageParams = Depends(),
+    db: Session = Depends(get_db),
+) -> dict:
+    """后台导出记录：看谁导出了什么格式、是否失败、降级提示数量。"""
+    stmt = select(TripExport).where(TripExport.deleted == 0)
+    if format:
+        stmt = stmt.where(TripExport.format == format)
+    if status is not None:
+        stmt = stmt.where(TripExport.status == status)
+    page = paginate(
+        db, stmt, page_params,
+        allowed_sort={"id": TripExport.id, "created_at": TripExport.created_at},
+        default_sort="id:desc",
+    )
+    trip_ids = {row.trip_id for row in page["items"]}
+    trips = {
+        trip.id: trip for trip in db.scalars(select(Trip).where(Trip.id.in_(trip_ids)))
+    } if trip_ids else {}
+    owner_ids = {trip.user_id for trip in trips.values()}
+    owners = {
+        user.id: user for user in db.scalars(select(User).where(User.id.in_(owner_ids)))
+    } if owner_ids else {}
+    items = []
+    for row in page["items"]:
+        trip = trips.get(row.trip_id)
+        items.append({
+            "id": row.id,
+            "export_no": row.export_no,
+            "trip_id": row.trip_id,
+            "trip_title": trip.title if trip else None,
+            "username": owners.get(trip.user_id).username if trip and owners.get(trip.user_id) else None,
+            "format": row.format,
+            "status": row.status,
+            "file_size": row.file_size,
+            "page_count": row.page_count,
+            "degrade_notice_count": row.degrade_notice_count,
+            "fail_reason": row.fail_reason,
+            "expired": bool(row.expired_flag),
+            "download_url": download_url(row.id) if row.status == 2 and not row.expired_flag else None,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        })
+    page["items"] = items
+    return page

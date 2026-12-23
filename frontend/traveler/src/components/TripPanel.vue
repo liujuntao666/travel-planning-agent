@@ -49,7 +49,7 @@ const changeTypeLabels: Record<string, string> = {
   INIT: '首次生成',
   CHAT_ADJUST: '对话调整',
   MANUAL_EDIT: '手动编辑',
-  AI_RERANK: 'AI 重排',
+  AI_RERANK: '智能重排（规则）',
   ROLLBACK: '回退',
 }
 
@@ -78,7 +78,7 @@ function exportStatus(record: ExportRecord): string {
       <p class="muted">
         生成后会显示每天的时间轴、住宿、交通与预算；
         <br />
-        你可以直接修改时段、调整顺序、AI 重排或导出。
+        你可以直接修改时段、调整顺序、智能重排或导出。
       </p>
     </div>
 
@@ -95,7 +95,7 @@ function exportStatus(record: ExportRecord): string {
           </div>
           <div class="trip-actions">
             <button type="button" class="btn" :disabled="busy" @click="emit('share')">分享</button>
-            <button type="button" class="btn" :disabled="busy" @click="emit('replan')">AI 重排</button>
+            <button type="button" class="btn" :disabled="busy" @click="emit('replan')">智能重排</button>
             <button type="button" class="btn primary" :disabled="busy" @click="emit('export', 'PDF')">导出 PDF</button>
             <button type="button" class="btn" :disabled="busy" @click="emit('export', 'LONG_IMAGE')">长图</button>
             <button type="button" class="btn" :disabled="busy" @click="emit('export', 'WECHAT_ARTICLE')">微信长文</button>

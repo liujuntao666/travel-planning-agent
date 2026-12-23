@@ -29,6 +29,7 @@ from app.api import (
     auth,
     chat,
     conversations,
+    exports,
     files,
     ops,
     profile,
@@ -38,6 +39,7 @@ from app.api import (
     trips,
     users,
 )
+
 from app.common.auth_middleware import AuthMiddleware
 from app.common.config import settings
 from app.common.db import engine, init_db
@@ -192,6 +194,7 @@ app.mount(settings.static_mount, StaticFiles(directory=settings.export_dir), nam
 # 路由统一加 /api/v1 前缀；权限依赖在各路由模块里声明
 app.include_router(auth.router, prefix=settings.api_prefix)
 app.include_router(public.router, prefix=settings.api_prefix)
+app.include_router(exports.router, prefix=settings.api_prefix)
 app.include_router(admin.router, prefix=settings.api_prefix)
 app.include_router(users.router, prefix=settings.api_prefix)
 app.include_router(conversations.router, prefix=settings.api_prefix)

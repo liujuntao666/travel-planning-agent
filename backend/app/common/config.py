@@ -101,6 +101,13 @@ class Settings(BaseSettings):
     password_iterations: int = 200_000  # PBKDF2 迭代次数，已写入哈希串，改大不影响旧密码校验
     password_reset_ttl_s: int = 600
     password_reset_max_attempts: int = 5  # 单次验证码允许输错的次数，超过即作废
+    # 对话与生成配额：按用户计数，防止单账号刷模型与第三方工具（登录/注册另有限流）
+    chat_rate_limit: int = 30
+    chat_rate_window_s: int = 60
+    gen_rate_limit: int = 10
+    gen_rate_window_s: int = 60
+    export_rate_limit: int = 20
+    export_rate_window_s: int = 600
     # 仅联调/自动化测试：找回密码响应附带验证码明文；生产必须保持 false
     password_reset_debug: bool = False
 

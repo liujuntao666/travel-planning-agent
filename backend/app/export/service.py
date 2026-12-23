@@ -15,8 +15,11 @@ Caddy/nginx 直接从共享卷读取 /static 下的文件，不占用 Python wor
 #      file_url 优先走 CDN，未配置时回退 /static；
 #      字体按 Windows/Linux 候选路径探测；生成失败只记状态，不向上抛异常。
 # ══════════════════════════════════════════════════════════════════
+import hashlib
+import hmac
 import html
 import math
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -32,10 +35,46 @@ from app.models import Trip, TripExport
 
 log = get_logger(__name__)
 
+# 下载令牌有效期：列表接口每次都会重新签发，10 分钟足够用户点开链接
+DOWNLOAD_TOKEN_TTL_S = 600
+
 # 格式到扩展名的映射，同时充当「支持格式」白名单
 FORMAT_EXT = {"PDF": "pdf", "LONG_IMAGE": "png", "WECHAT_ARTICLE": "html"}
 # 格式到中文展示名，供列表接口 format_label 使用
 FORMAT_LABEL = {"PDF": "PDF 行程单", "LONG_IMAGE": "长图", "WECHAT_ARTICLE": "微信长文"}
+# 下载接口的媒体类型：浏览器据此直接预览或下载
+FORMAT_MIME = {"PDF": "application/pdf", "LONG_IMAGE": "image/png", "WECHAT_ARTICLE": "text/html"}
+
+
+def _sign(export_id: int, expires_at: int) -> str:
+    """对「导出 id + 过期时间」做 HMAC 签名，令牌不落库也能校验。"""
+    raw = f"{export_id}:{expires_at}".encode("utf-8")
+    return hmac.new(settings.auth_secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()[:32]
+
+
+def download_token(export_id: int, ttl_s: int = DOWNLOAD_TOKEN_TTL_S) -> str:
+    """签发短时下载令牌，格式 id.exp.signature，可直接拼进 URL。"""
+    expires_at = int(time.time()) + ttl_s
+    return f"{export_id}.{expires_at}.{_sign(export_id, expires_at)}"
+
+
+def verify_download_token(token: str) -> int:
+    """校验下载令牌并返回导出 id；伪造、过期、格式错误统一按链接失效处理。"""
+    try:
+        raw_id, raw_exp, signature = token.split(".")
+        export_id, expires_at = int(raw_id), int(raw_exp)
+    except (ValueError, AttributeError) as exc:
+        raise AppError("EXPORT_LINK_INVALID", "下载链接无效", 404) from exc
+    if expires_at <= int(time.time()):
+        raise AppError("EXPORT_LINK_EXPIRED", "下载链接已过期，请重新获取", 404)
+    if not hmac.compare_digest(signature, _sign(export_id, expires_at)):
+        raise AppError("EXPORT_LINK_INVALID", "下载链接无效", 404)
+    return export_id
+
+
+def download_url(export_id: int) -> str:
+    """拼出前端可直接打开的短时下载地址（同源 API，不依赖 /static 公开挂载）。"""
+    return f"{settings.api_prefix}/exports/download?token={download_token(export_id)}"
 
 
 def _esc(value) -> str:
@@ -297,12 +336,13 @@ def generate_export(db: Session, trip: Trip, fmt: str) -> TripExport:
     # 固定取当前激活版本，保证导出内容与用户所见一致
     version = current_version(db, trip)
     plan = serialize_trip(db, trip, version)
-    # 文件名 = EXP + 时间戳 + 4 位随机串，既按时间可排序又避免并发重名
+    # 文件名 = EXP + 时间戳 + 4 位序号 + 12 位随机串：按时间可排序，且随机部分足够长，
+    # 即使通过 /static 公开目录访问也无法靠枚举猜到；正式下载仍走带签名的 /exports/download
     export_no = f"EXP{datetime.now():%Y%m%d%H%M%S}{uuid.uuid4().hex[:4].upper()}"
     # 路径不写死，统一从 settings.export_dir 取，换环境只改配置或挂卷
     # 确保导出目录存在；file_url 走静态挂载，由反向代理直接读取
     settings.export_dir.mkdir(parents=True, exist_ok=True)
-    path = settings.export_dir / f"{export_no}.{FORMAT_EXT[fmt]}"
+    path = settings.export_dir / f"{export_no}-{uuid.uuid4().hex[:12]}.{FORMAT_EXT[fmt]}"
     record = TripExport(
         export_no=export_no,
         trip_id=trip.id,
@@ -364,6 +404,7 @@ def list_exports(db: Session, trip: Trip, include_expired: bool = False) -> list
             "format": r.format,
             "format_label": FORMAT_LABEL.get(r.format, r.format),
             "file_url": r.file_url,
+            "download_url": download_url(r.id) if not r.expired_flag else None,
             "file_size": r.file_size,
             "page_count": r.page_count,
             "degrade_notice_count": r.degrade_notice_count,

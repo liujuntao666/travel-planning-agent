@@ -53,9 +53,11 @@ from sqlalchemy.orm import Session
 from app.agent_core import ai_service
 from app.common.auth import get_current_user
 from app.common.auth_session import get_session
+from app.common.config import settings
 from app.common.db import SessionLocal, get_db
 from app.common.errors import ForbiddenError, NotFoundError, UnauthorizedError
 from app.common.logging import get_logger
+from app.common.ratelimit import hit
 from app.common.rbac import is_admin_user
 from app.common.redis_client import get_redis
 from app.common.security import decode_token
@@ -361,6 +363,12 @@ async def _handle_send(ws: WebSocket, user: User, thread_id: int, payload: dict)
         return
     if len(content) > MAX_CONTENT:
         await ws.send_json({"type": "error", "code": "TOO_LONG", "message": "消息过长"})
+        return
+    # 对话配额按用户计数：超限只回错误事件，不断开连接，客户端可稍后重试
+    if not hit(f"chat:{user.id}", settings.chat_rate_limit, settings.chat_rate_window_s):
+        await ws.send_json(
+            {"type": "error", "code": "RATE_LIMITED", "message": "发送过于频繁，请稍后再试"}
+        )
         return
 
     with SessionLocal() as db:

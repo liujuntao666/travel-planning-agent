@@ -23,7 +23,7 @@ const PALETTE = ['#0f766e', '#c08a2e', '#4b6cb7', '#9b5c8f', '#3f8f6d', '#b4553f
 // 事件类型编码由后端 record_event 写入，这里只做展示用的中文映射，未知编码原样显示
 const EVENT_LABELS: Record<string, string> = {
   new_conversation: '新建会话',
-  replan: 'AI 重排',
+  replan: '智能重排',
   adjust_item: '调整行程项',
   export: '导出行程',
   rollback_version: '版本回滚',

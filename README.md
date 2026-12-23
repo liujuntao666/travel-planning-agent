@@ -2,8 +2,8 @@
 
 基于大模型与智能体的全自动个性化旅行规划系统：一句话说出「去哪、几天、几人、预算」，系统自动查（实时信息）、自动算（时间与预算）、自动排（路线与节奏），输出完整可出行行程方案。
 
-- C 端（本期已实现）：对话式行程规划、可视化编辑、AI 重排、版本对比回退、一键导出、公开分享、锦囊与景点酒店浏览、文件分片上传、AI 旅行顾问实时聊天
-- B 端（管理控制台）：RBAC 角色/菜单/接口权限、工具日志、经营统计与 ECharts 趋势、线路库与话术风格配置
+- C 端（本期已实现）：对话式行程规划、可视化编辑、智能重排、版本对比与切换、一键导出、公开分享、锦囊与景点酒店浏览、文件分片上传、AI 旅行顾问实时聊天
+- B 端（管理控制台）：RBAC 角色/菜单/接口权限、行程/会话/导出记录只读查询、工具日志、经营统计与 ECharts 趋势、线路库与话术风格配置
 - 边界：支付与预订交易不在本期范围内
 
 ## 技术栈
@@ -53,7 +53,8 @@ docker compose up -d --build
 - 接口文档：http://localhost:8000/docs
 - 健康检查：http://localhost:8000/health
 - 演示账号：全新初始化时由 `deploy/mysql/init/02_init_data.sql` 预置，管理端 `admin / 123456`、游客端 `traveler / 123456`（答辩机现网已改为 `Admin@123456` / `Traveler@123456`，以实际库为准）
-- MySQL 首次启动自动执行 `deploy/mysql/init/01_schema.sql` 与 `02_init_data.sql`
+- MySQL 首次启动自动执行 `deploy/mysql/init/01_schema.sql`、`02_init_data.sql` 与 `03_local_resources.sql`
+  （03 补充杭州/上海/成都/西安的景点、酒店、餐饮、城际交通与城市锦囊，`INSERT IGNORE` 可重复执行）
 - HTTPS 证书由前端容器启动时自动签发（自签，SAN `localhost`/`127.0.0.1`），首次访问点一次「高级 → 继续前往」即可
 - 端口冲突或需要填 `LLM_API_KEY` 时：`cp .env.example .env`，只改 `.env` 里的端口/密钥，再 `docker compose up -d`
 - 停止：`docker compose down`（保留数据）；`docker compose down -v` 清库重来
@@ -107,7 +108,7 @@ npm run dev
 | POST | `/trips/{id}/items/{item_id}/move` | 上移 / 下移 |
 | POST | `/trips/{id}/items` | 新增条目 |
 | POST | `/trips/{id}/lodgings/{lid}/replace` | 替换住宿 |
-| POST | `/trips/{id}/replan` | AI 重新排布 |
+| POST | `/trips/{id}/replan` | 智能重排（规则：时段顺延 + 预算复核） |
 | GET | `/trips/{id}/versions` | 版本列表 |
 | GET | `/trips/{id}/versions/compare?base=&target=` | 版本对比 |
 | POST | `/trips/{id}/versions/{vid}/activate` | 回退到指定版本 |
@@ -132,7 +133,7 @@ npm run dev
 1. 输入「从杭州出发去云南玩 5 天，2 个人，预算 8000 元，想慢节奏」→ 槽位逐项确认后生成完整行程
 2. 右侧时间轴查看每日点位、用餐、住宿、交通与预算拆分
 3. 手动改时段 / 删除条目 / 上下移 → 自动重算预算并生成新版本
-4. 点击「AI 重排」→ 时段顺延、预算复核
+4. 点击「智能重排」→ 按规则做时段顺延与预算复核，生成新版本（不调用大模型）
 5. 继续对话「帮我加一天」「住得离景区近一点」→ 生成调整版本
 6. 版本记录中任意两版对比，或回退到历史版本
 7. 导出 PDF / 长图 / 微信长文，浏览器直接打开产物
@@ -144,7 +145,7 @@ npm run dev
 
 ## 答辩与演示材料
 
-- [接口快照](./docs/api-reference/openapi.json)：67 个 OpenAPI 路径，可导入 Apifox/Postman
+- [接口快照](./docs/api-reference/openapi.json)：78 个 OpenAPI 路径、96 个接口，可导入 Apifox/Postman
 - [十大技术答辩五人分工](./docs/technical-defense-division.html)：A–E 覆盖评分表全部十项技术答辩，可打印/导出 PDF
 - [期末答辩方案](./docs/defense-plan.md)：评分维度映射、A–E 五人十大主题分工、逐人脚本与高频追问
 - [技术分享安排](./docs/tech-sharing-plan.md)：nginx、异步导出、缓存预热的原有分工

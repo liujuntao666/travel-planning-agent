@@ -730,8 +730,10 @@ async function exportTrip(format: 'PDF' | 'LONG_IMAGE' | 'WECHAT_ARTICLE') {
   busy.value = true
   try {
     const record = await api.createExport(trip.value.id, format)
-    if (record.status === 2 && record.file_url) {
-      window.open(resolveFileUrl(record.file_url), '_blank')
+    const target = record.download_url || record.file_url
+    if (record.status === 2 && target) {
+      // 优先用带签名令牌的下载地址，避免公开静态目录被直接枚举
+      window.open(resolveFileUrl(target), '_blank')
       showToast('导出完成')
     } else {
       showToast(record.fail_reason || '导出失败')
