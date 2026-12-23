@@ -4,10 +4,11 @@
 软删记录会被复活但字段保持原样，已改过的密码也不会被重置，
 这样运营在后台调整的授权与口令不会因重启被覆盖。
 """
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.common.config import settings
+from app.common.crypto import blind_index, encrypt
 from app.common.db import SessionLocal
 from app.common.logging import get_logger
 from app.common.security import hash_password
@@ -74,6 +75,8 @@ MENUS = [
     ("admin_logs", "工具日志", "admin", "/admin/logs", "log", 8),
     ("admin_routes", "线路库", "admin", "/admin/routes", "map", 9),
     ("admin_personas", "话术风格", "admin", "/admin/personas", "chat", 10),
+    ("admin_dicts", "字典管理", "admin", "/admin/dicts", "book", 11),
+    ("admin_oplogs", "操作日志", "admin", "/admin/oplogs", "log", 12),
 ]
 
 PERMISSIONS = [
@@ -106,6 +109,9 @@ PERMISSIONS = [
     ("ops:route:write", "维护线路库", "ops", "POST", "/api/v1/ops/routes"),
     ("ops:persona:read", "查看话术风格", "ops", "GET", "/api/v1/ops/personas"),
     ("ops:persona:write", "维护话术风格", "ops", "POST", "/api/v1/ops/personas"),
+    ("system:dict:read", "查看字典", "system", "GET", "/api/v1/admin/styles"),
+    ("system:dict:write", "维护字典", "system", "POST", "/api/v1/admin/styles"),
+    ("system:oplog:read", "查看操作日志", "system", "GET", "/api/v1/admin/operations"),
     ("file:read", "查看与下载文件", "file", "GET", "/api/v1/files/{file_id}"),
     ("file:write", "上传文件", "file", "POST", "/api/v1/files"),
 ]
@@ -126,7 +132,7 @@ ROLE_MENUS = {
     "OPERATOR": [
         "chat", "trips", "tips", "admin",
         "admin_trips", "admin_conversations", "admin_exports",
-        "admin_logs", "admin_routes",
+        "admin_logs", "admin_routes", "admin_dicts", "admin_oplogs",
     ],
     "USER": ["chat", "trips", "tips"],
 }
@@ -139,6 +145,8 @@ ROLE_PERMISSIONS = {
         "system:conversation:read",
         "system:export:read",
         "ops:route:read",
+        "system:dict:read",
+        "system:oplog:read",
     ],
     "USER": USER_PERMISSIONS,
 }
@@ -311,6 +319,31 @@ def _seed_ops(db: Session) -> int:
     return created
 
 
+def _encrypt_legacy_contacts(db: Session) -> int:
+    """把历史明文邮箱/手机号加密并补盲索引，返回处理条数。
+
+    早期版本直接存明文，这里做一次性迁移：已经是 enc:v1: 开头的跳过，
+    因此每次启动执行也只是空跑一次查询，不会重复加密。
+    """
+    rows = db.scalars(
+        select(User).where(
+            User.deleted == 0,
+            or_(
+                and_(User.email.is_not(None), User.email.not_like("enc:v1:%")),
+                and_(User.phone.is_not(None), User.phone.not_like("enc:v1:%")),
+            ),
+        )
+    ).all()
+    for user in rows:
+        if user.email and not user.email.startswith("enc:v1:"):
+            user.email_hash = blind_index(user.email, "email")
+            user.email = encrypt(user.email)
+        if user.phone and not user.phone.startswith("enc:v1:"):
+            user.phone_hash = blind_index(user.phone, "phone")
+            user.phone = encrypt(user.phone)
+    return len(rows)
+
+
 def seed_rbac() -> dict:
     """执行全部种子逻辑并返回统计；settings.seed_rbac 关闭时直接跳过。"""
     if not settings.seed_rbac:
@@ -355,6 +388,7 @@ def seed_rbac() -> dict:
         )
         tags = _seed_tags(db)
         ops = _seed_ops(db)
+        contacts = _encrypt_legacy_contacts(db)
         db.commit()  # 整体一次提交，任一环节异常则全部回滚
 
     summary = {
@@ -363,6 +397,7 @@ def seed_rbac() -> dict:
         "permissions": len(permissions),
         "tags": tags,
         "ops": ops,
+        "contacts_encrypted": contacts,
         "admin": settings.seed_admin_username,
         "demo": settings.seed_demo_username,
     }

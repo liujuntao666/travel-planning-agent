@@ -3,15 +3,17 @@
 读接口要求 ops:*:read，写接口要求 ops:*:write；所有列表走统一分页与排序白名单。
 运营配置读多写少，这里不做缓存，避免后台修改后需要额外失效逻辑。
 """
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.common.auth import get_current_user
 from app.common.db import get_db
 from app.common.errors import ConflictError, NotFoundError
+from app.common.oplog import record, snapshot
 from app.common.pagination import PageParams, paginate
 from app.common.rbac import require_permission
-from app.models import AgentPersona, RouteTemplate
+from app.models import AgentPersona, RouteTemplate, User
 from app.schemas.ops import (
     AgentPersonaCreateIn,
     AgentPersonaUpdateIn,
@@ -23,6 +25,10 @@ ROUTE_READ = [Depends(require_permission("ops:route:read"))]
 ROUTE_WRITE = [Depends(require_permission("ops:route:write"))]
 PERSONA_READ = [Depends(require_permission("ops:persona:read"))]
 PERSONA_WRITE = [Depends(require_permission("ops:persona:write"))]
+
+# 审计快照关注的字段，避免把整行（含时间戳）都塞进日志
+ROUTE_FIELDS = ("route_code", "route_name", "city", "days", "tags", "status")
+PERSONA_FIELDS = ("persona_code", "persona_name", "style", "prompt", "status")
 
 router = APIRouter(prefix="/ops", tags=["ops"])
 
@@ -89,20 +95,32 @@ def list_routes(
 
 
 @router.post("/routes", dependencies=ROUTE_WRITE)
-def create_route(payload: RouteTemplateCreateIn, db: Session = Depends(get_db)) -> dict:
+def create_route(
+    payload: RouteTemplateCreateIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    operator: User = Depends(get_current_user),
+) -> dict:
     """新建线路模板：route_code 不允许重复，软删过的编码同样占用。"""
     exists = db.scalar(select(RouteTemplate).where(RouteTemplate.route_code == payload.route_code))
     if exists:
         raise ConflictError("线路编码已存在")
     row = RouteTemplate(**payload.model_dump())
     db.add(row)
+    db.flush()
+    record(db, operator, "ops", "CREATE", "t_route_template", row.id,
+           f"新增线路 {row.route_code}", None, snapshot(row, ROUTE_FIELDS), request)
     db.commit()
     return _route_dict(row)
 
 
 @router.patch("/routes/{route_id}", dependencies=ROUTE_WRITE)
 def update_route(
-    route_id: int, payload: RouteTemplateUpdateIn, db: Session = Depends(get_db)
+    route_id: int,
+    payload: RouteTemplateUpdateIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    operator: User = Depends(get_current_user),
 ) -> dict:
     """修改线路模板；编码不可改，其余字段按传入值覆盖。"""
     row = db.scalar(select(RouteTemplate).where(
@@ -110,21 +128,33 @@ def update_route(
     ))
     if not row:
         raise NotFoundError("线路不存在")
+    before = snapshot(row, ROUTE_FIELDS)
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(row, field, value)
+    db.flush()
+    record(db, operator, "ops", "UPDATE", "t_route_template", row.id,
+           f"修改线路 {row.route_code}", before, snapshot(row, ROUTE_FIELDS), request)
     db.commit()
     return _route_dict(row)
 
 
 @router.delete("/routes/{route_id}", dependencies=ROUTE_WRITE)
-def delete_route(route_id: int, db: Session = Depends(get_db)) -> dict:
+def delete_route(
+    route_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    operator: User = Depends(get_current_user),
+) -> dict:
     """软删线路模板；历史记录保留，列表不再返回。"""
     row = db.scalar(select(RouteTemplate).where(
         RouteTemplate.id == route_id, RouteTemplate.deleted == 0
     ))
     if not row:
         raise NotFoundError("线路不存在")
+    before = snapshot(row, ROUTE_FIELDS)
     row.deleted = 1
+    record(db, operator, "ops", "DELETE", "t_route_template", row.id,
+           f"删除线路 {row.route_code}", before, None, request)
     db.commit()
     return {"id": route_id, "deleted": True}
 

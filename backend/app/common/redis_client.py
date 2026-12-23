@@ -8,8 +8,10 @@
 """
 import fnmatch
 import json
+import random
 import threading
 import time
+from contextlib import contextmanager
 from typing import Set
 
 from app.common.config import settings
@@ -53,9 +55,11 @@ class MemoryRedis:
                 return None
             return self._data.get(key)
 
-    def set(self, key: str, value: str, ex: int | None = None) -> bool:
-        """写字符串值；ex 为秒级 TTL，缺省表示不过期。"""
+    def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+        """写字符串值；ex 为秒级 TTL，nx=True 时仅当键不存在才写入（用于分布式锁）。"""
         with self._lock:
+            if nx and not self._expired(key) and key in self._data:
+                return False
             self._data[key] = value
             if ex:
                 self._expires[key] = time.time() + ex
@@ -236,6 +240,86 @@ def cache_get_json(key: str) -> dict | list | None:
         return None
 
 
-def cache_set_json(key: str, value: dict | list, ttl_s: int) -> None:
-    """序列化为 JSON 写入缓存，ensure_ascii=False 保证中文可读。"""
-    cache_set(key, json.dumps(value, ensure_ascii=False), ttl_s)
+def cache_set_json(key: str, value: dict | list, ttl_s: int, jitter: float = 0.0) -> None:
+    """序列化为 JSON 写入缓存；jitter 给 TTL 加随机浮动，避免大批键同时过期造成雪崩。"""
+    ttl = ttl_s
+    if jitter > 0:
+        ttl = max(1, int(ttl_s * (1 + random.uniform(-jitter, jitter))))
+    cache_set(key, json.dumps(value, ensure_ascii=False), ttl)
+
+
+# 空结果标记：查到「没有」也写缓存，避免同一个不存在的键反复穿透到数据库
+EMPTY_MARK = "__EMPTY__"
+
+
+def cache_mark_empty(key: str, ttl_s: int = 30) -> None:
+    """写空值标记；TTL 要短，数据补录后能较快恢复。"""
+    cache_set(key, EMPTY_MARK, ttl_s)
+
+
+def cache_is_empty(raw: str | None) -> bool:
+    """判断读到的缓存是否为空值标记。"""
+    return raw == EMPTY_MARK
+
+
+@contextmanager
+def rebuild_lock(key: str, ttl_s: int = 10, wait_s: float = 0.15):
+    """缓存击穿保护：同一时刻只放一个请求回源重建，其余请求短暂等待后重读缓存。
+
+    返回 True 表示拿到重建权；False 表示让别人重建，调用方应重读缓存。
+    锁带 TTL，持锁进程异常退出时不会永久阻塞。
+    """
+    client = get_redis()
+    lock_key = f"lock:{key}"
+    acquired = bool(client.set(lock_key, "1", ex=ttl_s, nx=True))
+    if not acquired:
+        time.sleep(wait_s)
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            client.delete(lock_key)
+
+
+def get_async_redis():
+    """返回 asyncio 版客户端，供 WebSocket 订阅广播使用；内存降级时返回 None。"""
+    if redis_backend() != "redis":
+        return None
+    import redis.asyncio as aioredis
+
+    return aioredis.Redis.from_url(settings.redis_url, decode_responses=True)
+
+
+def cached_json(key: str, ttl_s: int, loader, empty_default, jitter: float = 0.05,
+                empty_ttl_s: int = 30):
+    """读穿缓存 + 三种异常场景兜底：
+
+    穿透：loader 返回空值时写一个短 TTL 的空标记，同一空键不再打到数据库；
+    击穿：未命中时用 rebuild_lock 只放一个请求回源，其余等它写回；
+    雪崩：TTL 默认加 5% 随机抖动，避免大量键同一秒过期。
+    """
+    raw = cache_get(key)
+    if raw is not None:
+        if cache_is_empty(raw):
+            return empty_default
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            pass  # 脏缓存按未命中处理，下面回源覆盖
+
+    with rebuild_lock(key, ttl_s=5) as leader:
+        if not leader:
+            raw = cache_get(key)
+            if raw is not None:
+                if cache_is_empty(raw):
+                    return empty_default
+                try:
+                    return json.loads(raw)
+                except json.JSONDecodeError:
+                    pass
+        value = loader()
+        if not value:
+            cache_mark_empty(key, empty_ttl_s)
+            return empty_default
+        cache_set_json(key, value, ttl_s, jitter=jitter)
+        return value

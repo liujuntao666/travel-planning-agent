@@ -245,7 +245,9 @@ INSERT INTO `t_menu` (`id`, `menu_code`, `menu_name`, `parent_id`, `path`, `icon
   (8, 'admin_users', '用户授权', 4, '/admin/users', 'user', 4, 1),
   (9, 'admin_logs', '工具日志', 4, '/admin/logs', 'log', 5, 1),
   (10, 'admin_routes', '线路库', 4, '/admin/routes', 'map', 6, 1),
-  (11, 'admin_personas', '话术风格', 4, '/admin/personas', 'chat', 7, 1);
+  (11, 'admin_personas', '话术风格', 4, '/admin/personas', 'chat', 7, 1),
+  (12, 'admin_dicts', '字典管理', 4, '/admin/dicts', 'book', 8, 1),
+  (13, 'admin_oplogs', '操作日志', 4, '/admin/oplogs', 'log', 9, 1);
 
 -- 接口权限
 INSERT INTO `t_permission` (`id`, `perm_code`, `perm_name`, `resource`, `method`, `api_path`, `status`) VALUES
@@ -274,12 +276,15 @@ INSERT INTO `t_permission` (`id`, `perm_code`, `perm_name`, `resource`, `method`
   (23, 'ops:route:read', '查看线路库', 'ops', 'GET', '/api/v1/ops/routes', 1),
   (24, 'ops:route:write', '维护线路库', 'ops', 'POST', '/api/v1/ops/routes', 1),
   (25, 'ops:persona:read', '查看话术风格', 'ops', 'GET', '/api/v1/ops/personas', 1),
-  (26, 'ops:persona:write', '维护话术风格', 'ops', 'POST', '/api/v1/ops/personas', 1);
+  (26, 'ops:persona:write', '维护话术风格', 'ops', 'POST', '/api/v1/ops/personas', 1),
+  (27, 'system:dict:read', '查看字典', 'system', 'GET', '/api/v1/admin/styles', 1),
+  (28, 'system:dict:write', '维护字典', 'system', 'POST', '/api/v1/admin/styles', 1),
+  (29, 'system:oplog:read', '查看操作日志', 'system', 'GET', '/api/v1/admin/operations', 1);
 
 -- 角色-菜单：ADMIN 全部，OPERATOR / USER 业务菜单
 INSERT INTO `t_role_menu` (`role_id`, `menu_id`) VALUES
-  (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 9), (1, 10), (1, 11),
-  (2, 1), (2, 2), (2, 3), (2, 4), (2, 9), (2, 10),
+  (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 9), (1, 10), (1, 11), (1, 12), (1, 13),
+  (2, 1), (2, 2), (2, 3), (2, 4), (2, 9), (2, 10), (2, 12), (2, 13),
   (3, 1), (3, 2), (3, 3);
 
 -- 角色-权限
@@ -287,8 +292,8 @@ INSERT INTO `t_role_permission` (`role_id`, `permission_id`) VALUES
   (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8),
   (1, 9), (1, 10), (1, 11), (1, 12), (1, 13), (1, 14), (1, 15), (1, 16),
   (1, 17), (1, 18), (1, 19), (1, 20), (1, 21), (1, 22), (1, 23), (1, 24),
-  (1, 25), (1, 26),
-  (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (2, 23),
+  (1, 25), (1, 26), (1, 27), (1, 28), (1, 29),
+  (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (2, 23), (2, 27), (2, 29),
   (3, 1), (3, 2), (3, 3), (3, 4), (3, 5), (3, 6);
 
 -- 演示账号：admin / 123456，traveler / 123456（仅演示环境，生产必须改强密码）

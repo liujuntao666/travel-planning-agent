@@ -8,6 +8,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy import and_, func, select
 
 from app.common.config import settings
+from app.common.crypto import decrypt
 from app.common.db import SessionLocal
 from app.common.logging import get_logger
 from app.common.notify import send_trip_reminder, smtp_ready
@@ -170,11 +171,13 @@ def _send_trip_reminders_daily() -> None:
             )
         ).all()
         for trip, owner, start_date in rows:
-            if not owner.email:
+            # 邮箱加密落库，发信前先解密
+            email = decrypt(owner.email)
+            if not email:
                 skipped += 1
                 continue
             ok = send_trip_reminder(
-                owner.email,
+                email,
                 trip.title or "我的行程",
                 start_date.isoformat(),
                 trip.day_count or 1,

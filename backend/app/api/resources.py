@@ -1,7 +1,8 @@
 """资源与字典接口：城市、景点、酒店、行程风格、出行锦囊、工具调用日志。
 
 路由级统一要求 resource:read；工具日志额外要求 system:log:read。
-字典类数据读多写少，统一走 Redis 读穿缓存（cache_get_json 未命中再查库回填），TTL 600 秒。
+字典类数据读多写少，统一走 Redis 读穿缓存（cached_json：空值标记防穿透、
+单飞重建防击穿、TTL 抖动防雪崩），TTL 600 秒。
 """
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import distinct, or_, select
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.common.db import get_db
 from app.common.pagination import PageParams, paginate
 from app.common.rbac import require_permission
-from app.common.redis_client import cache_get_json, cache_set_json
+from app.common.redis_client import cached_json
 from app.itinerary.styles import DEFAULT_STYLES
 from app.models import Hotel, Poi, Restaurant, ToolCallLog, TravelTips, TripStyle
 
@@ -61,16 +62,15 @@ def _hotel_dict(h: Hotel) -> dict:
 
 @router.get("/resources/cities")
 def cities(db: Session = Depends(get_db)) -> list[str]:
-    """城市字典：合并景点/酒店/餐厅三张表的去重城市，结果缓存 600 秒。"""
-    cached = cache_get_json(CITY_CACHE_KEY)
-    if cached:
-        return cached
-    values = set(db.scalars(select(distinct(Poi.city)).where(Poi.deleted == 0)))
-    values |= set(db.scalars(select(distinct(Hotel.city)).where(Hotel.deleted == 0)))
-    values |= set(db.scalars(select(distinct(Restaurant.city)).where(Restaurant.deleted == 0)))
-    result = sorted(v for v in values if v)  # 过滤空城市并排序，保证缓存内容稳定
-    cache_set_json(CITY_CACHE_KEY, result, CACHE_TTL_S)
-    return result
+    """城市字典：合并景点/酒店/餐厅三张表的去重城市，走带空值标记的读穿缓存。"""
+
+    def _load() -> list[str]:
+        values = set(db.scalars(select(distinct(Poi.city)).where(Poi.deleted == 0)))
+        values |= set(db.scalars(select(distinct(Hotel.city)).where(Hotel.deleted == 0)))
+        values |= set(db.scalars(select(distinct(Restaurant.city)).where(Restaurant.deleted == 0)))
+        return sorted(v for v in values if v)  # 过滤空城市并排序，保证缓存内容稳定
+
+    return cached_json(CITY_CACHE_KEY, CACHE_TTL_S, _load, [])
 
 
 @router.get("/resources/pois")
@@ -132,20 +132,18 @@ def hotels(
 @router.get("/meta/styles")
 def styles(db: Session = Depends(get_db)) -> list[dict]:
     """行程风格字典：优先读表，表为空时回退到代码内置的 DEFAULT_STYLES，结果同样缓存。"""
-    cached = cache_get_json(STYLE_CACHE_KEY)
-    if cached:
-        return cached
-    rows = db.scalars(select(TripStyle).where(TripStyle.deleted == 0)).all()
-    if not rows:
-        # 初始化脚本未灌数据时的兜底，保证前端风格选择器永远有值可选
-        result = [
-            {"style_code": code, "style_name": name, "min_poi_per_day": min_poi,
-             "max_poi_per_day": max_poi, "pace": pace, "poi_weight": weight,
-             "drive_limit_km": limit, "nap_required": nap}
-            for code, (name, min_poi, max_poi, pace, weight, limit, nap) in DEFAULT_STYLES.items()
-        ]
-    else:
-        result = [
+
+    def _load() -> list[dict]:
+        rows = db.scalars(select(TripStyle).where(TripStyle.deleted == 0)).all()
+        if not rows:
+            # 初始化脚本未灌数据时的兜底，保证前端风格选择器永远有值可选
+            return [
+                {"style_code": code, "style_name": name, "min_poi_per_day": min_poi,
+                 "max_poi_per_day": max_poi, "pace": pace, "poi_weight": weight,
+                 "drive_limit_km": limit, "nap_required": nap}
+                for code, (name, min_poi, max_poi, pace, weight, limit, nap) in DEFAULT_STYLES.items()
+            ]
+        return [
             {"style_code": r.style_code, "style_name": r.style_name,
              "min_poi_per_day": r.min_poi_per_day, "max_poi_per_day": r.max_poi_per_day,
              "pace": r.pace, "poi_weight": r.poi_weight,
@@ -153,37 +151,36 @@ def styles(db: Session = Depends(get_db)) -> list[dict]:
              "description": r.description}
             for r in rows
         ]
-    cache_set_json(STYLE_CACHE_KEY, result, CACHE_TTL_S)
-    return result
+
+    return cached_json(STYLE_CACHE_KEY, CACHE_TTL_S, _load, [])
 
 
 @router.get("/meta/dictionaries")
 def dictionaries(db: Session = Depends(get_db)) -> dict:
     """字典聚合接口：城市、风格与出行锦囊统一走 Redis 缓存。"""
-    cached = cache_get_json(DICT_CACHE_KEY)
-    if cached:
-        return cached
-    # 复用 cities()/styles() 的读穿缓存，避免聚合接口重复查库
-    city_list = cities(db)
-    style_list = styles(db)
-    tips_rows = db.scalars(
-        select(TravelTips)
-        .where(TravelTips.status == 1, TravelTips.deleted == 0)
-        .order_by(TravelTips.id)
-        .limit(200)  # 锦囊只取启用状态的前 200 条，防止聚合响应过大
-    ).all()
-    payload = {
-        "cities": city_list,
-        "styles": style_list,
-        "tips": [
-            {"id": r.id, "tips_code": r.tips_code, "title": r.title, "city": r.city,
-             "category": r.category, "tags": r.tags}
-            for r in tips_rows
-        ],
-        "tips_categories": sorted({r.category for r in tips_rows if r.category}),
-    }
-    cache_set_json(DICT_CACHE_KEY, payload, CACHE_TTL_S)
-    return payload
+
+    def _load() -> dict:
+        # 复用 cities()/styles() 的读穿缓存，避免聚合接口重复查库
+        city_list = cities(db)
+        style_list = styles(db)
+        tips_rows = db.scalars(
+            select(TravelTips)
+            .where(TravelTips.status == 1, TravelTips.deleted == 0)
+            .order_by(TravelTips.id)
+            .limit(200)  # 锦囊只取启用状态的前 200 条，防止聚合响应过大
+        ).all()
+        return {
+            "cities": city_list,
+            "styles": style_list,
+            "tips": [
+                {"id": r.id, "tips_code": r.tips_code, "title": r.title, "city": r.city,
+                 "category": r.category, "tags": r.tags}
+                for r in tips_rows
+            ],
+            "tips_categories": sorted({r.category for r in tips_rows if r.category}),
+        }
+
+    return cached_json(DICT_CACHE_KEY, CACHE_TTL_S, _load, {})
 
 
 @router.get("/tips")

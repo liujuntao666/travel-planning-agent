@@ -23,6 +23,7 @@ from app.common.redis_client import (
     cache_delete_pattern,
     cache_get_json,
     cache_set_json,
+    rebuild_lock,
 )
 from app.models import Menu, Permission, Role, RoleMenu, RolePermission, User, UserRole
 
@@ -144,27 +145,37 @@ def _menu_tree(db: Session, role_ids: list[int], is_admin: bool) -> list[dict]:
 
 
 def load_user_authz(db: Session, user: User) -> dict:
-    """取用户权限快照，优先读缓存；未命中则查库并回写缓存。"""
+    """取用户权限快照，优先读缓存；未命中时只放一个请求回源，其余短暂等待后重读。
+
+    这样处理的是缓存击穿：快照失效瞬间的并发请求不会一起打到数据库；
+    TTL 带 10% 随机抖动，避免大量用户在授权变更后同一秒集中过期（雪崩）。
+    """
     cache_key = f"{USER_AUTHZ_PREFIX}{user.id}"
     cached = cache_get_json(cache_key)
     if cached:
         return cached
 
-    roles = _role_rows(db, user)
-    role_codes = sorted({role.role_code for role in roles})
-    role_ids = [role.id for role in roles]
-    supers = [role.role_code for role in roles if role.is_super]
-    is_admin = bool(supers)
-    payload = {
-        "roles": role_codes,
-        # 主角色只用于展示与令牌兜底：优先超级管理员，否则取第一个有效角色
-        "primary_role": supers[0] if supers else (role_codes[0] if role_codes else user.role),
-        "permissions": _permission_codes(db, role_ids, is_admin),
-        "menus": _menu_tree(db, role_ids, is_admin),
-        "is_admin": is_admin,
-        "login_scopes": sorted(login_scopes(roles)),
-    }
-    cache_set_json(cache_key, payload, settings.authz_cache_ttl_s)
+    with rebuild_lock(cache_key, ttl_s=5, wait_s=0.15) as leader:
+        if not leader:
+            # 等重建方写回缓存；仍然没有就自己查库兜底，保证请求不失败
+            cached = cache_get_json(cache_key)
+            if cached:
+                return cached
+        roles = _role_rows(db, user)
+        role_codes = sorted({role.role_code for role in roles})
+        role_ids = [role.id for role in roles]
+        supers = [role.role_code for role in roles if role.is_super]
+        is_admin = bool(supers)
+        payload = {
+            "roles": role_codes,
+            # 主角色只用于展示与令牌兜底：优先超级管理员，否则取第一个有效角色
+            "primary_role": supers[0] if supers else (role_codes[0] if role_codes else user.role),
+            "permissions": _permission_codes(db, role_ids, is_admin),
+            "menus": _menu_tree(db, role_ids, is_admin),
+            "is_admin": is_admin,
+            "login_scopes": sorted(login_scopes(roles)),
+        }
+        cache_set_json(cache_key, payload, settings.authz_cache_ttl_s, jitter=0.1)
     return payload
 
 

@@ -208,6 +208,50 @@ export interface RouteTemplate {
   created_at: string | null
 }
 
+export interface TravelStyle {
+  id: number
+  style_code: string
+  style_name: string
+  min_poi_per_day: number | null
+  max_poi_per_day: number | null
+  pace: string | null
+  poi_weight: number | null
+  drive_limit_km: number | null
+  // 1 强制午休，0 不强制
+  nap_required: number
+  description: string | null
+  status: number
+  created_at: string | null
+}
+
+export interface DictTag {
+  id: number
+  tag_code: string
+  tag_name: string
+  category: string | null
+  description: string | null
+  status: number
+  sort_no: number
+  created_at: string | null
+}
+
+export interface OperationLog {
+  id: number
+  operator_id: number | null
+  operator_name: string | null
+  module: string
+  action: string
+  target_type: string | null
+  target_id: string | number | null
+  summary: string | null
+  before_json: string | null
+  after_json: string | null
+  ip: string | null
+  trace_id: string | null
+  result: string | null
+  created_at: string | null
+}
+
 export interface AgentPersona {
   id: number
   persona_code: string

@@ -29,9 +29,11 @@ from app.api import (
     auth,
     chat,
     conversations,
+    dicts,
     exports,
     files,
     ops,
+    oplogs,
     profile,
     public,
     resources,
@@ -42,11 +44,11 @@ from app.api import (
 
 from app.common.auth_middleware import AuthMiddleware
 from app.common.config import settings
-from app.common.db import engine, init_db
+from app.common.db import engine, init_db, pool_status
 from app.common.errors import AppError, app_error_handler, http_error_handler
 from app.common.event_consumer import start_consumer, stop_consumer
 from app.common.idempotency import IdempotencyMiddleware
-from app.common.logging import setup_logging
+from app.common.logging import get_logger, setup_logging
 from app.common.redis_client import cache_stats, redis_backend
 from app.common.request_log import RequestLogMiddleware
 from app.common.scheduler import shutdown_scheduler, start_scheduler
@@ -59,6 +61,8 @@ async def lifespan(_: FastAPI):
     """启动钩子：日志只配置一次，建表与种子都幂等，可安全重复执行。"""
     # 启动顺序不能乱；建表和 RBAC 种子都幂等，重复启动不会产生脏数据
     setup_logging()
+    # 启动时打印一次脱敏配置摘要：哪些外部能力已接、密钥来源是什么，便于现场排障
+    log.info("config_summary %s", settings.masked())
     settings.export_dir.mkdir(parents=True, exist_ok=True)  # 静态目录须在 mount 之前存在
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     init_db()
@@ -70,14 +74,20 @@ async def lifespan(_: FastAPI):
         search_task = asyncio.create_task(asyncio.to_thread(refresh_search_index_with_retry))
     if settings.event_pipeline_enabled:
         await start_consumer()  # 无 Kafka/Redis Stream 时内部自动跳过，不影响主流程
+    # 多实例部署时，WebSocket 消息靠 Redis 频道转发；Redis 不可用时该任务立即返回
+    ws_task = asyncio.create_task(chat.ws_subscriber())
     try:
         yield
     finally:
+        if not ws_task.done():
+            ws_task.cancel()
         await stop_consumer()
         shutdown_scheduler()
         if search_task is not None and not search_task.done():
             search_task.cancel()
 
+
+log = get_logger(__name__)
 
 app = FastAPI(
     title=settings.app_name,
@@ -205,6 +215,8 @@ app.include_router(search.router, prefix=settings.api_prefix)
 app.include_router(profile.router, prefix=settings.api_prefix)
 app.include_router(chat.router, prefix=settings.api_prefix)
 app.include_router(ops.router, prefix=settings.api_prefix)
+app.include_router(dicts.router, prefix=settings.api_prefix)
+app.include_router(oplogs.router, prefix=settings.api_prefix)
 
 
 @app.get("/health")
@@ -220,6 +232,7 @@ def health() -> dict:
     return {
         "status": "ok" if db_ok else "degraded",
         "db": db_ok,
+        "db_pool": pool_status(),
         "redis": redis_backend(),
         "cache": cache_stats(),
         "llm": "configured" if llm_client.enabled else "rule-engine",

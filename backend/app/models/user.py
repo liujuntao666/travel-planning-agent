@@ -18,10 +18,14 @@ class User(Base, PKMixin, AuditMixin):
     open_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     username: Mapped[str | None] = mapped_column(String(64), unique=True)
     password_hash: Mapped[str | None] = mapped_column(String(255))  # pbkdf2 串，第三方账号为空
-    email: Mapped[str | None] = mapped_column(String(128))
+    # 邮箱与手机号落库前做 AES-GCM 加密，列宽容纳 nonce 与密文的 Base64；
+    # *_hash 是 HMAC 盲索引，用于唯一性判断与按邮箱找回密码，不能反推明文
+    email: Mapped[str | None] = mapped_column(String(512))
+    email_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     nickname: Mapped[str | None] = mapped_column(String(64))
     avatar_url: Mapped[str | None] = mapped_column(String(255))
-    phone: Mapped[str | None] = mapped_column(String(32))
+    phone: Mapped[str | None] = mapped_column(String(255))
+    phone_hash: Mapped[str | None] = mapped_column(String(64), index=True)
     gender: Mapped[int | None] = mapped_column(Integer, default=0, server_default="0")
     source: Mapped[str | None] = mapped_column(String(32), default="APP", server_default="APP")
     # role 是兼容旧逻辑的单角色字段；多角色以 t_user_role 关联表为准

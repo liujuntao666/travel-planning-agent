@@ -7,15 +7,17 @@ get_current_user 的会话校验和 load_user_authz 的权限快照缓存。
 """
 from datetime import date, datetime, time, timedelta
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.common.auth import get_current_user
 from app.common.auth_session import revoke_user_sessions
 from app.common.config import settings
+from app.common.crypto import blind_index, mask_email, mask_phone
 from app.common.db import get_db
 from app.common.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from app.common.oplog import record, snapshot
 from app.common.pagination import PageParams, paginate
 from app.common.ratelimit import TooManyRequestsError  # noqa: F401
 from app.common.rbac import (
@@ -124,8 +126,9 @@ def _user_dict(db: Session, user: User) -> dict:
         "username": user.username,
         "open_id": user.open_id,
         "nickname": user.nickname,
-        "email": user.email,
-        "phone": user.phone,
+        # 管理端只看脱敏值：手机号 138****8000，邮箱 z***@example.com
+        "email": mask_email(user.email),
+        "phone": mask_phone(user.phone),
         "role": user.role,
         "status": user.status,
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
@@ -376,7 +379,12 @@ def list_roles(
 
 
 @router.post("/roles", dependencies=[Depends(require_permission("rbac:role:create"))])
-def create_role(payload: RoleCreateIn, db: Session = Depends(get_db)) -> dict:
+def create_role(
+    payload: RoleCreateIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    operator: User = Depends(get_current_user),
+) -> dict:
     """新建角色：role_code 全局唯一；这里不加 deleted 过滤，软删过的编码也不允许复用。"""
     exists = db.scalar(select(Role).where(Role.role_code == payload.role_code))
     if exists:
@@ -390,19 +398,34 @@ def create_role(payload: RoleCreateIn, db: Session = Depends(get_db)) -> dict:
         login_scope=payload.login_scope,
     )
     db.add(role)
+    db.flush()
+    record(db, operator, "rbac", "CREATE", "t_role", role.id,
+           f"新增角色 {role.role_code}", None,
+           snapshot(role, ("role_code", "role_name", "status", "is_super", "login_scope")), request)
     db.commit()
     return _role_dict(role)
 
 
 @router.patch("/roles/{role_id}", dependencies=[Depends(require_permission("rbac:role:update"))])
-def update_role(role_id: int, payload: RoleUpdateIn, db: Session = Depends(get_db)) -> dict:
+def update_role(
+    role_id: int,
+    payload: RoleUpdateIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    operator: User = Depends(get_current_user),
+) -> dict:
     """修改角色属性；超级管理员角色不能被禁用或降级，成功后失效该角色下所有用户权限缓存。"""
     role = _get_role(db, role_id)
     if role.is_super and (payload.status == 0 or payload.is_super == 0):
         raise ValidationError("超级管理员角色不能被禁用或取消超级管理员标记")
+    fields = ("role_name", "description", "status", "is_super", "login_scope")
+    before = snapshot(role, fields)
     # exclude_unset 保证未传字段不被覆盖成 None
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(role, field, value)
+    db.flush()
+    record(db, operator, "rbac", "UPDATE", "t_role", role.id,
+           f"修改角色 {role.role_code}", before, snapshot(role, fields), request)
     db.commit()
     # 权限快照是逐用户缓存的，角色改名/停用后必须按角色反查用户并逐个失效
     invalidate_role_authz(db, role.id)
@@ -656,15 +679,18 @@ def list_users(
     page_params: PageParams = Depends(),
     db: Session = Depends(get_db),
 ) -> dict:
-    """用户列表：用户名/昵称/邮箱/open_id 模糊搜索，支持按角色编码与状态过滤。"""
+    """用户列表：用户名/昵称/open_id 模糊搜索，邮箱按盲索引精确匹配，支持按角色编码与状态过滤。"""
     stmt = select(User).where(User.deleted == 0)
     if keyword:
-        stmt = stmt.where(or_(
+        # 邮箱是密文，不能用 contains；只有整串输入时改查盲索引
+        conditions = [
             User.username.contains(keyword),
             User.nickname.contains(keyword),
-            User.email.contains(keyword),
             User.open_id.contains(keyword),
-        ))
+        ]
+        if "@" in keyword:
+            conditions.append(User.email_hash == blind_index(keyword, "email"))
+        stmt = stmt.where(or_(*conditions))
     if role_code:
         # 角色是多对多关系，用子查询按角色反查用户 id，避免 join 后出现重复行
         stmt = stmt.where(

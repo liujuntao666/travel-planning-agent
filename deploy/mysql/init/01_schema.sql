@@ -12,6 +12,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 
 -- ---------------------------------------------------------------- 清理旧表
 DROP TABLE IF EXISTS `t_idempotency_record`;
+DROP TABLE IF EXISTS `t_operation_log`;
 DROP TABLE IF EXISTS `t_content_audit_log`;
 DROP TABLE IF EXISTS `t_stored_file`;
 DROP TABLE IF EXISTS `t_agent_persona`;
@@ -48,10 +49,12 @@ CREATE TABLE `t_user` (
   `open_id` varchar(64) NOT NULL COMMENT '微信 / 小程序 / App 的 OpenID',
   `username` varchar(64) NULL COMMENT '登录账号（账号密码登录方式）',
   `password_hash` varchar(255) NULL COMMENT 'PBKDF2-SHA256 密码哈希',
-  `email` varchar(128) NULL COMMENT '邮箱（找回密码使用）',
+  `email` varchar(512) NULL COMMENT '邮箱密文（AES-GCM，Base64 后存入）',
+  `email_hash` varchar(64) NULL COMMENT '邮箱 HMAC 盲索引，用于唯一性判断与找回密码',
   `nickname` varchar(64) NULL COMMENT '昵称',
   `avatar_url` varchar(255) NULL COMMENT '头像地址',
-  `phone` varchar(32) NULL COMMENT '手机号',
+  `phone` varchar(255) NULL COMMENT '手机号密文（AES-GCM，Base64 后存入）',
+  `phone_hash` varchar(64) NULL COMMENT '手机号 HMAC 盲索引',
   `gender` tinyint NULL DEFAULT 0 COMMENT '性别：0-未知，1-男，2-女',
   `source` varchar(32) NULL DEFAULT 'APP' COMMENT '接入入口：APP / H5 / MINI / WEB',
   `role` varchar(16) NOT NULL DEFAULT 'USER' COMMENT '主角色：USER / OPERATOR / ADMIN',
@@ -63,8 +66,8 @@ CREATE TABLE `t_user` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `AK_t_user_open_id` (`open_id`),
   UNIQUE KEY `AK_t_user_username` (`username`),
-  KEY `idx_user_phone` (`phone`),
-  KEY `idx_user_email` (`email`)
+  KEY `idx_user_phone_hash` (`phone_hash`),
+  KEY `idx_user_email_hash` (`email_hash`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='用户表：账号密码与 OpenID 多登录方式，关联 RBAC 角色（FR-01）';
 
 -- ---------------------------------------------------------------- t_conversation  会话
@@ -554,6 +557,29 @@ CREATE TABLE `t_content_audit_log` (
   KEY `idx_audit_biz` (`biz_type`, `biz_id`),
   KEY `idx_audit_result_time` (`audit_result`, `audited_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='内容安全审核日志表：生成内容过审与违规拦截留痕（NFR-09）';
+
+-- ---------------------------------------------------------------- t_operation_log  后台操作日志
+CREATE TABLE `t_operation_log` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `operator_id` bigint NULL COMMENT '操作人用户ID',
+  `operator_name` varchar(64) NULL COMMENT '操作人账号，冗余保存避免用户删除后无法追溯',
+  `module` varchar(32) NOT NULL COMMENT '业务模块：rbac / ops / dict / file',
+  `action` varchar(32) NOT NULL COMMENT '动作：CREATE / UPDATE / DELETE / GRANT',
+  `target_type` varchar(32) NULL COMMENT '对象类型，如表名或资源名',
+  `target_id` varchar(64) NULL COMMENT '对象主键',
+  `summary` varchar(255) NULL COMMENT '一句话描述，列表页直接展示',
+  `before_json` text NULL COMMENT '变更前字段快照（JSON）',
+  `after_json` text NULL COMMENT '变更后字段快照（JSON）',
+  `ip` varchar(64) NULL COMMENT '来源IP',
+  `trace_id` varchar(64) NULL COMMENT '请求追踪号，可与访问日志对齐',
+  `result` varchar(16) NULL DEFAULT 'SUCCESS' COMMENT '结果：SUCCESS / FAIL',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '操作时间',
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` tinyint NOT NULL DEFAULT 0 COMMENT '逻辑删除：0-未删除，1-已删除',
+  PRIMARY KEY (`id`),
+  KEY `idx_op_log_module_time` (`module`, `created_at`),
+  KEY `idx_op_log_operator_time` (`operator_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='后台操作审计日志表：后台写操作留痕，支持按操作人/模块/时间检索（NFR-09）';
 
 -- ---------------------------------------------------------------- t_idempotency_record  幂等请求记录
 CREATE TABLE `t_idempotency_record` (

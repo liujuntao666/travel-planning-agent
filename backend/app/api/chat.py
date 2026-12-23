@@ -43,6 +43,7 @@
 import asyncio
 import json
 from datetime import datetime
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -59,12 +60,16 @@ from app.common.errors import ForbiddenError, NotFoundError, UnauthorizedError
 from app.common.logging import get_logger
 from app.common.ratelimit import hit
 from app.common.rbac import is_admin_user
-from app.common.redis_client import get_redis
+from app.common.redis_client import get_async_redis, get_redis
 from app.common.security import decode_token
 from app.models import ChatMessage, ChatThread, User
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 log = get_logger(__name__)
+
+# 跨实例广播频道与实例标识：同一进程发出的消息，本机已推过，订阅回调里要跳过
+WS_CHANNEL = "ws:broadcast"
+_INSTANCE_ID = uuid4().hex
 
 # 在线状态 TTL：客户端约每 30s 心跳续期，超过 90s 没续期即视为僵尸连接自动过期
 ONLINE_TTL_S = 90
@@ -276,7 +281,7 @@ def _unregister_online(user_id: int) -> None:
         client.delete(_online_key(user_id))
 
 
-async def _broadcast(thread_id: int, payload: dict, exclude: WebSocket | None = None) -> None:
+async def _broadcast_local(thread_id: int, payload: dict, exclude: WebSocket | None = None) -> None:
     # 进程内扇出：遍历订阅该会话的连接逐个推送，发送失败的连接就地清理，属于尽力而为
     dead: list[WebSocket] = []
     for ws in list(THREAD_SUBS.get(thread_id, ())):
@@ -288,6 +293,57 @@ async def _broadcast(thread_id: int, payload: dict, exclude: WebSocket | None = 
             dead.append(ws)
     for ws in dead:
         THREAD_SUBS.get(thread_id, set()).discard(ws)
+
+
+async def _broadcast(thread_id: int, payload: dict, exclude: WebSocket | None = None) -> None:
+    """跨实例广播：本机直接扇出，同时把消息投递给其他实例。
+
+    单实例部署时 CONNECTIONS/THREAD_SUBS 就够用；多实例部署时各自只持有本进程
+    的连接，必须靠 Redis 频道把消息转给别的实例。origin 用于让发布进程跳过
+    自己发出去的消息，避免同一条消息推两遍。
+    """
+    await _broadcast_local(thread_id, payload, exclude)
+    client = get_async_redis()
+    if client is None:
+        return
+    message = json.dumps(
+        {"origin": _INSTANCE_ID, "thread_id": thread_id, "payload": payload},
+        ensure_ascii=False,
+    )
+    try:
+        await client.publish(WS_CHANNEL, message)
+    except Exception as exc:  # noqa: BLE001
+        # 广播是尽力而为：Redis 不可用时本机已经推送成功，不影响主流程
+        log.warning("WebSocket 跨实例广播失败：%s", exc)
+
+
+async def ws_subscriber() -> None:
+    """订阅广播频道，把其他实例发来的消息派发给本机订阅者；Redis 不可用时直接返回。"""
+    client = get_async_redis()
+    if client is None:
+        log.info("Redis 不可用，WebSocket 广播退化为单实例模式")
+        return
+    pubsub = client.pubsub()
+    await pubsub.subscribe(WS_CHANNEL)
+    log.info("WebSocket 广播订阅已启动：%s", WS_CHANNEL)
+    try:
+        async for message in pubsub.listen():
+            if message.get("type") != "message":
+                continue
+            try:
+                data = json.loads(message["data"])
+            except (TypeError, ValueError):
+                continue
+            if data.get("origin") == _INSTANCE_ID:
+                continue  # 自己发的，本机已经在 _broadcast 里推送过
+            await _broadcast_local(int(data["thread_id"]), data["payload"])
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        log.warning("WebSocket 广播订阅中断：%s", exc)
+    finally:
+        await pubsub.close()
+        await client.close()
 
 
 def _recent_history(db: Session, thread_id: int, exclude_text: str) -> list[dict]:

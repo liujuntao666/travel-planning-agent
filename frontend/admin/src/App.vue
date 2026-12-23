@@ -6,8 +6,10 @@ import MenuIcon from './components/MenuIcon.vue'
 import DashboardPage from './pages/DashboardPage.vue'
 import DataScreenPage from './pages/DataScreenPage.vue'
 import ConversationsPage from './pages/ConversationsPage.vue'
+import DictsPage from './pages/DictsPage.vue'
 import ExportsPage from './pages/ExportsPage.vue'
 import MenusPage from './pages/MenusPage.vue'
+import OplogsPage from './pages/OplogsPage.vue'
 import PersonasPage from './pages/PersonasPage.vue'
 import PermissionsPage from './pages/PermissionsPage.vue'
 import RolesPage from './pages/RolesPage.vue'
@@ -205,6 +207,8 @@ onMounted(async () => {
         <ToolLogsPage v-else-if="activePath === '/admin/logs'" />
         <RoutesPage v-else-if="activePath === '/admin/routes'" />
         <PersonasPage v-else-if="activePath === '/admin/personas'" />
+        <DictsPage v-else-if="activePath === '/admin/dicts'" />
+        <OplogsPage v-else-if="activePath === '/admin/oplogs'" />
         <section v-else class="page placeholder">
           <h2>{{ activeTitle }}</h2>
           <p>

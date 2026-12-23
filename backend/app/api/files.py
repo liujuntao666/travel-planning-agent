@@ -47,6 +47,42 @@ WRITE = [Depends(require_permission("file:write"))]
 
 router = APIRouter(prefix="/files", tags=["files"])
 
+# 上传白名单：扩展名 → 文件头魔数（None 表示纯文本，没有固定魔数）
+# 只信扩展名会被改后缀绕过，只信客户端 content_type 更不可靠，这里两者合起来校验
+ALLOWED_SUFFIX = {
+    ".pdf": b"%PDF",
+    ".png": b"\x89PNG\r\n\x1a\n",
+    ".jpg": b"\xff\xd8\xff",
+    ".jpeg": b"\xff\xd8\xff",
+    ".webp": b"RIFF",
+    ".docx": b"PK\x03\x04",
+    ".xlsx": b"PK\x03\x04",
+    ".zip": b"PK\x03\x04",
+    ".txt": None,
+    ".md": None,
+    ".csv": None,
+}
+
+
+def _check_filename(filename: str) -> str:
+    """校验扩展名是否在白名单内，不合法直接 422；返回小写扩展名。"""
+    suffix = Path(filename).suffix.lower()
+    if suffix not in ALLOWED_SUFFIX:
+        allowed = "、".join(sorted(item.lstrip(".") for item in ALLOWED_SUFFIX))
+        raise ValidationError(f"不支持的文件类型，仅允许：{allowed}")
+    return suffix
+
+
+def _check_magic(path: Path, suffix: str) -> None:
+    """合并前读文件头比对魔数，防止把可执行文件改成 .png 上传。"""
+    expected = ALLOWED_SUFFIX.get(suffix)
+    if not expected:
+        return
+    with path.open("rb") as fh:
+        head = fh.read(len(expected))
+    if head[: len(expected)] != expected:
+        raise ValidationError("文件内容与扩展名不匹配，已拒绝")
+
 
 def _chunks(raw: str | None) -> set[int]:
     try:
@@ -129,6 +165,7 @@ def init_upload(
     if payload.total_size > settings.upload_max_bytes:
         raise ValidationError(f"文件不能超过 {settings.upload_max_bytes // (1024 * 1024)}MB")
     filename = Path(payload.filename).name.strip() or "file"
+    _check_filename(filename)
     if payload.sha256:
         done = db.scalar(
             select(StoredFile)
@@ -252,6 +289,8 @@ def complete_upload(
     expected = payload.sha256 or row.sha256
     if expected and actual.lower() != expected.lower():
         raise ValidationError("文件校验失败，sha256 不一致")
+    # 哈希只能证明分片没被改坏，证明不了文件类型；这里再按文件头校验一次
+    _check_magic(part, Path(row.filename).suffix.lower())
     final = _final_path(file_id)
     os.replace(part, final)
     row.sha256 = actual

@@ -5,7 +5,7 @@ content 审核日志存内容摘要而非原文，避免敏感文本二次落库
 """
 from datetime import datetime
 
-from sqlalchemy import JSON, BigInteger, DateTime, Integer, String
+from sqlalchemy import JSON, BigInteger, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import AuditMixin, Base, PKMixin
@@ -45,3 +45,25 @@ class ContentAuditLog(Base, PKMixin, AuditMixin):
     auditor: Mapped[str | None] = mapped_column(String(32), default="MACHINE", server_default="MACHINE")
     handle_action: Mapped[str | None] = mapped_column(String(64))
     audited_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class OperationLog(Base, PKMixin, AuditMixin):
+    """后台操作审计日志：谁在什么时间改了哪个对象，改前改后各是什么。
+
+    只追加不修改；before_json/after_json 保存变更前后的字段快照，
+    既用于追责，也能按快照把记录手工还原回去（对应答辩里的「能否用日志恢复数据」）。
+    """
+    __tablename__ = "t_operation_log"
+
+    operator_id: Mapped[int | None] = mapped_column(BigInteger)
+    operator_name: Mapped[str | None] = mapped_column(String(64))
+    module: Mapped[str] = mapped_column(String(32), nullable=False)  # rbac / ops / dict / file
+    action: Mapped[str] = mapped_column(String(32), nullable=False)  # CREATE / UPDATE / DELETE / GRANT
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(64))
+    summary: Mapped[str | None] = mapped_column(String(255))
+    before_json: Mapped[str | None] = mapped_column(Text)
+    after_json: Mapped[str | None] = mapped_column(Text)
+    ip: Mapped[str | None] = mapped_column(String(64))
+    trace_id: Mapped[str | None] = mapped_column(String(64))
+    result: Mapped[str | None] = mapped_column(String(16), default="SUCCESS", server_default="SUCCESS")

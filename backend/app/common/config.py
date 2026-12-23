@@ -82,6 +82,32 @@ class Settings(BaseSettings):
     auth_token_ttl_s: int = 7200
     authz_cache_ttl_s: int = 300
     allow_open_id_login: bool = True
+    # 敏感字段加密密钥：为空时由 auth_secret 派生，仅够开发自测；
+    # 生产必须单独配置（建议 32 位以上随机串），轮换后旧密文需要重新加密
+    field_encryption_key: str = ""
+
+    def masked(self) -> dict:
+        """输出可安全打日志的配置摘要：只保留是否已配置与主机名，不出现任何密钥。"""
+        def flag(value: str | None) -> str:
+            return "已配置" if value else "未配置"
+
+        def host(url: str | None) -> str:
+            # 只取 host:port，丢掉账号密码与库名，避免日志泄漏连接串
+            if not url or "://" not in url:
+                return "-"
+            tail = url.split("://", 1)[1]
+            return tail.rsplit("/", 1)[0].split("@")[-1]
+
+        return {
+            "app_env": self.app_env,
+            "database": host(self.database_url),
+            "redis": host(self.redis_url),
+            "llm": flag(self.llm_api_key),
+            "smtp": flag(self.smtp_host),
+            "encryption_key": "独立配置" if self.field_encryption_key else "由 auth_secret 派生",
+            "kafka": flag(self.kafka_bootstrap_servers),
+            "elasticsearch": flag(self.elasticsearch_url),
+        }
 
     # Redis：会话、验证码、限流、权限与字典缓存
     # redis_required=False 时连接失败会降级为进程内 MemoryRedis，仅适合单机开发；

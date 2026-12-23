@@ -24,6 +24,7 @@ from app.common.auth_session import (
 )
 from app.common.captcha import generate_captcha, verify_captcha
 from app.common.config import settings
+from app.common.crypto import blind_index, decrypt, encrypt
 from app.common.db import get_db
 from app.common.errors import ConflictError, ForbiddenError, UnauthorizedError, ValidationError
 from app.common.logging import get_logger
@@ -84,8 +85,9 @@ def _user_dict(user: User) -> dict:
         "username": user.username,
         "open_id": user.open_id,
         "nickname": user.nickname,
-        "email": user.email,
-        "phone": user.phone,
+        # 库里存的是密文，返回给本人前解密；管理端列表则走脱敏
+        "email": decrypt(user.email),
+        "phone": decrypt(user.phone),
         "avatar_url": user.avatar_url,
         "role": user.role,
         "status": user.status,
@@ -181,8 +183,11 @@ def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db
         username=payload.username,
         password_hash=hash_password(payload.password),
         nickname=payload.nickname or payload.username,
-        email=payload.email,
-        phone=payload.phone,
+        # 邮箱与手机号加密落库，另存盲索引供按值查询
+        email=encrypt(payload.email),
+        email_hash=blind_index(payload.email, "email"),
+        phone=encrypt(payload.phone),
+        phone_hash=blind_index(payload.phone, "phone"),
         source="WEB",
         role="USER",
         status=1,
@@ -282,21 +287,23 @@ def update_profile(
         current.nickname = payload.nickname
 
     if "email" in provided:
-        # 邮箱允许清空，只有非空时才做唯一性检查，且排除自己
+        # 邮箱允许清空；非空时用盲索引查重，密文带随机 nonce 不能直接比较
         if payload.email:
             duplicated = db.scalar(
                 select(User).where(
-                    User.email == payload.email,
+                    User.email_hash == blind_index(payload.email, "email"),
                     User.id != current.id,
                     User.deleted == 0,
                 )
             )
             if duplicated:
                 raise ConflictError("该邮箱已被其他账号使用")
-        current.email = payload.email
+        current.email = encrypt(payload.email) if payload.email else None
+        current.email_hash = blind_index(payload.email, "email")
 
     if "phone" in provided:
-        current.phone = payload.phone
+        current.phone = encrypt(payload.phone) if payload.phone else None
+        current.phone_hash = blind_index(payload.phone, "phone")
 
     db.commit()
     db.refresh(current)
@@ -355,7 +362,8 @@ def forgot_password(
     user = db.scalar(
         select(User).where(
             User.deleted == 0,
-            or_(User.username == payload.account, User.email == payload.account),
+            or_(User.username == payload.account,
+                User.email_hash == blind_index(payload.account, "email")),
         )
     )
     response = {
@@ -377,7 +385,7 @@ def forgot_password(
 
     # 邮件放到响应后异步发，避免响应耗时差异被用来判断账号是否存在
     background_tasks.add_task(
-        send_reset_code, user.email, code, max(1, settings.password_reset_ttl_s // 60)
+        send_reset_code, decrypt(user.email), code, max(1, settings.password_reset_ttl_s // 60)
     )
     log.info("password_reset_code_issued user_id=%s", user.id)
 
@@ -398,7 +406,8 @@ def reset_password(
     user = db.scalar(
         select(User).where(
             User.deleted == 0,
-            or_(User.username == payload.account, User.email == payload.account),
+            or_(User.username == payload.account,
+                User.email_hash == blind_index(payload.account, "email")),
         )
     )
     # 账号不存在与验证码错误返回同一文案，避免被用来探测账号是否注册
