@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.common.auth import get_current_user
 from app.common.auth_session import revoke_user_sessions
+from app.common.config import settings
 from app.common.db import get_db
 from app.common.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from app.common.pagination import PageParams, paginate
@@ -22,6 +23,7 @@ from app.common.rbac import (
     invalidate_all_authz,
     invalidate_role_authz,
     invalidate_user_authz,
+    is_admin_user,
     load_user_authz,
     require_permission,
 )
@@ -56,8 +58,8 @@ from app.schemas.admin import (
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
-# 内置角色不允许删除，避免把系统唯一的管理员入口或默认用户角色删没
-PROTECTED_ROLE_CODES = {"ADMIN", "USER"}
+# 内置角色（builtin_flag=1）不允许删除，避免把系统入口或默认用户角色删没；
+# 是否为内置、是否超级管理员、允许登录哪一端，全部由角色表字段决定
 
 
 def _role_dict(role: Role) -> dict:
@@ -67,6 +69,9 @@ def _role_dict(role: Role) -> dict:
         "role_name": role.role_name,
         "description": role.description,
         "status": role.status,
+        "is_super": role.is_super,
+        "login_scope": role.login_scope,
+        "builtin_flag": role.builtin_flag,
         "created_at": role.created_at.isoformat() if role.created_at else None,
     }
 
@@ -375,6 +380,8 @@ def create_role(payload: RoleCreateIn, db: Session = Depends(get_db)) -> dict:
         role_name=payload.role_name,
         description=payload.description,
         status=payload.status,
+        is_super=payload.is_super,
+        login_scope=payload.login_scope,
     )
     db.add(role)
     db.commit()
@@ -383,10 +390,10 @@ def create_role(payload: RoleCreateIn, db: Session = Depends(get_db)) -> dict:
 
 @router.patch("/roles/{role_id}", dependencies=[Depends(require_permission("rbac:role:update"))])
 def update_role(role_id: int, payload: RoleUpdateIn, db: Session = Depends(get_db)) -> dict:
-    """修改角色名称/描述/状态；ADMIN 角色禁止禁用，成功后失效该角色下所有用户的权限缓存。"""
+    """修改角色属性；超级管理员角色不能被禁用或降级，成功后失效该角色下所有用户权限缓存。"""
     role = _get_role(db, role_id)
-    if role.role_code == "ADMIN" and payload.status == 0:
-        raise ValidationError("超级管理员角色不能被禁用")
+    if role.is_super and (payload.status == 0 or payload.is_super == 0):
+        raise ValidationError("超级管理员角色不能被禁用或取消超级管理员标记")
     # exclude_unset 保证未传字段不被覆盖成 None
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(role, field, value)
@@ -400,7 +407,7 @@ def update_role(role_id: int, payload: RoleUpdateIn, db: Session = Depends(get_d
 def delete_role(role_id: int, db: Session = Depends(get_db)) -> dict:
     """软删角色并清理关联授权；内置角色受保护，提交前先失效受影响用户的权限缓存。"""
     role = _get_role(db, role_id)
-    if role.role_code in PROTECTED_ROLE_CODES:
+    if role.builtin_flag:
         raise ValidationError(f"内置角色 {role.role_code} 不允许删除")
     # 必须先失效：invalidate_role_authz 要靠 UserRole 反查用户，删完关联就找不到人了
     invalidate_role_authz(db, role.id)
@@ -694,22 +701,24 @@ def grant_user_roles(
         raise ValidationError("存在无效或已禁用的角色")
 
     role_codes = [r.role_code for r in roles]
-    # 防自锁：管理员不能把自己降级，否则可能再没人能进入后台
-    if user.id == current.id and "ADMIN" not in role_codes:
-        raise ValidationError("不能移除当前登录管理员自己的 ADMIN 角色")
+    # 防自锁：不能移除当前登录管理员自己的超级管理员身份，否则可能再没人能进入后台
+    if user.id == current.id and is_admin_user(db, current):
+        if not any(role.is_super for role in roles):
+            raise ValidationError("不能移除当前登录管理员自己的超级管理员角色")
 
     # 覆盖式写入：清空旧角色后重建，保证多对多关联与 user.role 字段同步
     db.query(UserRole).filter(UserRole.user_id == user_id).delete(synchronize_session=False)
     for role in roles:
         db.add(UserRole(user_id=user_id, role_id=role.id))
 
-    # user.role 是兼容旧逻辑的单角色快照，优先级 ADMIN > 首个角色 > USER
-    if "ADMIN" in role_codes:
-        user.role = "ADMIN"
+    # user.role 是兼容旧逻辑的单角色快照，优先级 超级管理员 > 首个角色 > 默认角色
+    supers = [role.role_code for role in roles if role.is_super]
+    if supers:
+        user.role = supers[0]
     elif role_codes:
         user.role = role_codes[0]
     else:
-        user.role = "USER"
+        user.role = settings.default_role_code
 
     db.commit()
     invalidate_user_authz(user.id)  # 先重建权限快照

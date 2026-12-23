@@ -11,11 +11,17 @@ from pydantic import BaseModel, Field, field_validator
 Status = Literal[0, 1]
 
 
+# 登录侧别：B 仅管理后台、C 仅 C 端、ANY 两端；由角色数据决定，不再按编码判断
+LoginScope = Literal["B", "C", "ANY"]
+
+
 class RoleCreateIn(BaseModel):
     role_code: str = Field(min_length=2, max_length=32, pattern=r"^[A-Z][A-Z0-9_]{1,31}$")
     role_name: str = Field(min_length=1, max_length=64)
     description: str | None = Field(default=None, max_length=255)
     status: Status = 1
+    is_super: Status = 0
+    login_scope: LoginScope = "ANY"
 
 
 class RoleUpdateIn(BaseModel):
@@ -23,6 +29,8 @@ class RoleUpdateIn(BaseModel):
     role_name: str | None = Field(default=None, min_length=1, max_length=64)
     description: str | None = Field(default=None, max_length=255)
     status: Status | None = None
+    is_super: Status | None = None
+    login_scope: LoginScope | None = None
 
 
 class MenuCreateIn(BaseModel):

@@ -56,6 +56,7 @@ from app.common.auth_session import get_session
 from app.common.db import SessionLocal, get_db
 from app.common.errors import ForbiddenError, NotFoundError, UnauthorizedError
 from app.common.logging import get_logger
+from app.common.rbac import is_admin_user
 from app.common.redis_client import get_redis
 from app.common.security import decode_token
 from app.models import ChatMessage, ChatThread, User
@@ -113,14 +114,19 @@ def _get_or_create_thread(db: Session, user: User) -> ChatThread:
     return thread
 
 
+def _is_advisor(db: Session, user: User) -> bool:
+    """顾问端身份由角色表的 is_super 决定，代码里不出现具体角色编码。"""
+    return is_admin_user(db, user)
+
+
 def _get_thread_for(db: Session, user: User, thread_id: int) -> ChatThread:
-    # 顾问端（ADMIN）可访问任意会话；普通用户只能访问自己的，越权直接 403
+    # 顾问端可访问任意会话；普通用户只能访问自己的，越权直接 403
     thread = db.scalar(
         select(ChatThread).where(ChatThread.id == thread_id, ChatThread.deleted == 0)
     )
     if not thread:
         raise NotFoundError("聊天会话不存在")
-    if user.role != "ADMIN" and thread.user_id != user.id:
+    if not _is_advisor(db, user) and thread.user_id != user.id:
         raise ForbiddenError("无权访问他人的聊天会话")
     return thread
 
@@ -196,11 +202,12 @@ def mark_read(
 ) -> dict:
     """HTTP 已读：把 seq <= 游标的对端消息置为已读，只动对方发的、未读的记录。"""
     thread = _get_thread_for(db, current, thread_id)
+    advisor = _is_advisor(db, current)
     rows = db.scalars(
         select(ChatMessage).where(
             ChatMessage.thread_id == thread.id,
             ChatMessage.seq <= payload.seq,
-            ChatMessage.sender_role != ("ADVISOR" if current.role == "ADMIN" else "USER"),
+            ChatMessage.sender_role != ("ADVISOR" if advisor else "USER"),
             ChatMessage.read_flag == 0,
         )
     ).all()
@@ -357,6 +364,7 @@ async def _handle_send(ws: WebSocket, user: User, thread_id: int, payload: dict)
         return
 
     with SessionLocal() as db:
+        advisor = _is_advisor(db, user)
         # 幂等第一道：同一 client_id 已落库就直接回放 ack，不重复插入
         if client_id:
             existing = db.scalar(
@@ -378,7 +386,7 @@ async def _handle_send(ws: WebSocket, user: User, thread_id: int, payload: dict)
             thread_id=thread_id,
             seq=seq,
             sender_id=user.id,
-            sender_role="ADVISOR" if user.role == "ADMIN" else "USER",
+            sender_role="ADVISOR" if advisor else "USER",
             content=content,
             client_id=client_id,
         )
@@ -416,7 +424,7 @@ async def _handle_send(ws: WebSocket, user: User, thread_id: int, payload: dict)
         {"type": "ack", "client_id": client_id, "id": data["id"], "seq": data["seq"]}
     )
     await _broadcast(thread_id, {"type": "message", "message": data}, exclude=ws)
-    if user.role != "ADMIN":
+    if not advisor:
         # 自动回复放后台任务，避免阻塞当前连接的收发；代价是进程重启会丢掉未完成的任务
         asyncio.create_task(_auto_reply(thread_id, content))
 
@@ -448,11 +456,12 @@ async def _handle_sync(ws: WebSocket, thread_id: int, after_seq: int) -> None:
 async def _handle_read(ws: WebSocket, user: User, thread_id: int, seq: int) -> None:
     # WS 版已读：与 HTTP 版语义一致，额外把已读事件广播给同会话的对方
     with SessionLocal() as db:
+        advisor = _is_advisor(db, user)
         rows = db.scalars(
             select(ChatMessage).where(
                 ChatMessage.thread_id == thread_id,
                 ChatMessage.seq <= seq,
-                ChatMessage.sender_role != ("ADVISOR" if user.role == "ADMIN" else "USER"),
+                ChatMessage.sender_role != ("ADVISOR" if advisor else "USER"),
                 ChatMessage.read_flag == 0,
             )
         ).all()
@@ -477,7 +486,7 @@ async def chat_socket(
         return
 
     with SessionLocal() as db:
-        if user.role == "ADMIN":
+        if _is_advisor(db, user):
             # 顾问端不自动建会话，必须显式指定要接入的用户会话，否则 4404
             if not thread_id:
                 await websocket.close(code=4404)

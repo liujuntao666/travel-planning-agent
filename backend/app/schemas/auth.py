@@ -9,6 +9,7 @@
 #     验证码字段把 captcha_id 与 captcha_code 分开，答案只存在 Redis，不落库。
 # ══════════════════════════════════════════════════════════════════
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -35,6 +36,8 @@ class RegisterIn(CaptchaMixin):
     nickname: str | None = Field(default=None, max_length=64)
     email: str | None = Field(default=None, max_length=128, pattern=EMAIL_PATTERN)
     phone: str | None = Field(default=None, max_length=32, pattern=r"^\+?\d{6,20}$")
+    # 注册只在 C 端开放；传 b 会被拒绝，避免普通用户账号从管理后台自助开通
+    channel: Literal["c", "b"] | None = None
 
     @field_validator("password")
     @classmethod
@@ -51,6 +54,8 @@ class RegisterIn(CaptchaMixin):
 class PasswordLoginIn(CaptchaMixin):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=64)
+    # 登录侧别：c=C 端（仅普通用户），b=B 端管理后台（仅管理员/运营）；不传则不做侧别限制
+    channel: Literal["c", "b"] | None = None
 
     @field_validator("username")
     @classmethod

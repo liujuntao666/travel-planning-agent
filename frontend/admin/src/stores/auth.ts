@@ -62,7 +62,11 @@ export async function loginAccount(payload: {
   captcha_id: string
   captcha_code: string
 }): Promise<LoginResult> {
-  const data = await request<LoginResult>('/auth/login', { method: 'POST', data: payload })
+  // channel=b 声明这是 B 端管理后台登录，后端会拒绝普通用户账号，避免两套前端串用
+  const data = await request<LoginResult>('/auth/login', {
+    method: 'POST',
+    data: { ...payload, channel: 'b' },
+  })
   setToken(data.access_token)
   await refreshMe()
   return data
@@ -80,7 +84,11 @@ export async function registerAccount(payload: {
   captcha_id: string
   captcha_code: string
 }): Promise<void> {
-  const data = await request<LoginResult>('/auth/register', { method: 'POST', data: payload })
+  // 管理后台不开放自助注册，channel=b 会让后端直接拒绝；保留该调用仅为提示明确原因
+  const data = await request<LoginResult>('/auth/register', {
+    method: 'POST',
+    data: { ...payload, channel: 'b' },
+  })
   setToken(data.access_token)
   await refreshMe()
 }

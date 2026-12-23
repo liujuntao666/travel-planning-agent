@@ -50,10 +50,12 @@ TAGS = [
     ("EXPORT_WECHAT_ARTICLE", "公众号文章", "导出偏好", "偏好导出公众号文章", 52),
 ]
 
+# (角色编码, 名称, 描述, 是否超级管理员, 登录侧别, 是否内置)
+# 这些只是初始化数据，运行期以 t_role 表为准，可在管理后台调整
 ROLES = [
-    ("ADMIN", "超级管理员", "拥有全部菜单与接口权限"),
-    ("OPERATOR", "运营管理员", "可查看运营日志与业务数据"),
-    ("USER", "普通用户", "旅行规划与行程编辑"),
+    ("ADMIN", "超级管理员", "拥有全部菜单与接口权限", 1, "B", 1),
+    ("OPERATOR", "运营管理员", "可查看运营日志与业务数据", 0, "B", 1),
+    ("USER", "普通用户", "旅行规划与行程编辑", 0, "C", 1),
 ]
 
 MENUS = [
@@ -126,14 +128,29 @@ ROLE_PERMISSIONS = {
 }
 
 
-def _get_or_create_role(db: Session, code: str, name: str, description: str) -> Role:
-    """按编码取角色，缺失则创建；已存在只复活软删，不覆盖名称与描述。"""
+def _get_or_create_role(db: Session, code: str, name: str, description: str,
+                        is_super: int = 0, login_scope: str = "ANY",
+                        builtin_flag: int = 0) -> Role:
+    """按编码取角色，缺失则创建；内置角色每次启动同步 is_super/登录侧别等属性。"""
     role = db.scalar(select(Role).where(Role.role_code == code))
     if role:
         if role.deleted:
             role.deleted = 0
+        # 只同步内置角色的能力标记，不覆盖运营在后台改过的名称与描述
+        if builtin_flag:
+            role.is_super = is_super
+            role.login_scope = login_scope
+            role.builtin_flag = 1
         return role
-    role = Role(role_code=code, role_name=name, description=description, status=1)
+    role = Role(
+        role_code=code,
+        role_name=name,
+        description=description,
+        status=1,
+        is_super=is_super,
+        login_scope=login_scope,
+        builtin_flag=builtin_flag,
+    )
     db.add(role)
     db.flush()  # 立刻取到自增 id，供后续关联表使用
     return role
@@ -283,7 +300,10 @@ def seed_rbac() -> dict:
     if not settings.seed_rbac:
         return {"skipped": True}
     with SessionLocal() as db:
-        roles = {code: _get_or_create_role(db, code, name, desc) for code, name, desc in ROLES}
+        roles = {
+            code: _get_or_create_role(db, code, name, desc, is_super, scope, builtin)
+            for code, name, desc, is_super, scope, builtin in ROLES
+        }
         menus = {}
         # 菜单按列表顺序创建，父节点先于子节点，因此可直接用 parent_code 取 id
         for code, name, parent_code, path, icon, sort_no in MENUS:

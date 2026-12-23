@@ -25,7 +25,7 @@ from app.common.auth_session import (
 from app.common.captcha import generate_captcha, verify_captcha
 from app.common.config import settings
 from app.common.db import get_db
-from app.common.errors import ConflictError, UnauthorizedError, ValidationError
+from app.common.errors import ConflictError, ForbiddenError, UnauthorizedError, ValidationError
 from app.common.logging import get_logger
 from app.common.notify import send_reset_code
 from app.common.ratelimit import (
@@ -34,7 +34,7 @@ from app.common.ratelimit import (
     login_locked,
     record_login_failure,
 )
-from app.common.rbac import invalidate_user_authz, load_user_authz
+from app.common.rbac import can_login_portal, invalidate_user_authz, load_user_authz
 from app.common.redis_client import (
     cache_delete,
     cache_get,
@@ -95,10 +95,7 @@ def _user_dict(user: User) -> dict:
 
 def _primary_role(authz: dict, user: User) -> str:
     # 令牌与会话里只存一个主角色，仅用于展示和兜底；真正的权限判定始终走 load_user_authz
-    if authz.get("is_admin"):
-        return "ADMIN"
-    roles = authz.get("roles") or []
-    return roles[0] if roles else user.role
+    return authz.get("primary_role") or user.role
 
 
 def _login_payload(db: Session, user: User, token: str, expires_in: int, authz: dict) -> dict:
@@ -112,6 +109,21 @@ def _login_payload(db: Session, user: User, token: str, expires_in: int, authz: 
         "menus": authz.get("menus", []),
         "is_admin": authz.get("is_admin", False),
     }
+
+
+def _ensure_channel_allowed(authz: dict, channel: str | None) -> None:
+    """按角色的 login_scope 校验登录侧别：C 端只放 C/ANY，B 端只放 B/ANY。
+
+    侧别来自角色表配置而非固定编码，新增角色只需勾选登录侧别即可；
+    不传 channel 的老客户端（脚本、单测）不做限制，保持兼容；
+    校验放在密码与状态之后，避免变成账号角色探测入口。
+    """
+    if not channel:
+        return
+    if not can_login_portal(authz, channel):
+        if channel == "c":
+            raise ForbiddenError("管理员账号请通过管理后台登录")
+        raise ForbiddenError("普通用户请通过 C 端登录")
 
 
 def _issue_login(db: Session, user: User, ip: str) -> dict:
@@ -142,6 +154,9 @@ def captcha() -> dict:
 def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db)) -> dict:
     """注册并直接登录：IP 限流 + 验证码校验，用户名/open_id 唯一，注册成功即签发会话。"""
     ip = client_ip(request)
+    # 管理后台不开放自助注册：新账号一律从 C 端注册，再由管理员在后台授权角色
+    if payload.channel == "b":
+        raise ForbiddenError("管理后台不开放自助注册，请在 C 端注册后由管理员授权")
     # 先限流再验验证码：避免被刷时白白消耗验证码生成与 Redis 查询
     enforce(
         f"register:ip:{ip}",
@@ -184,7 +199,7 @@ def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db
 
 @router.post("/login")
 def login(payload: PasswordLoginIn, request: Request, db: Session = Depends(get_db)) -> dict:
-    """密码登录：限流 → 锁定 → 验证码 → 密码 → 状态，五道检查顺序固定不可调换。"""
+    """密码登录：限流 → 锁定 → 验证码 → 密码 → 状态 → 侧别，检查顺序固定不可调换。"""
     ip = client_ip(request)
     # 顺序不能换：限流最便宜，锁定次之，验证码再挡住脚本，密码校验要查库+哈希最贵，状态放最后。
     # 若先校验密码再限流，暴力破解就能绕过限流并放大数据库压力；若先判状态，禁用账号会变成探测信号。
@@ -212,6 +227,9 @@ def login(payload: PasswordLoginIn, request: Request, db: Session = Depends(get_
     # 5) 密码正确后再判状态，禁用账号同样返回 401 但不计入失败次数
     if (user.status or 1) != 1:
         raise UnauthorizedError("账号已被禁用，请联系管理员")
+
+    # 6) 侧别校验：C 端不接受管理后台账号，B 端不接受普通用户，避免两套前端互相串用
+    _ensure_channel_allowed(load_user_authz(db, user), payload.channel)
 
     # 登录成功必须清零失败计数，否则窗口内继续累计会误触发锁定
     clear_login_failures(payload.username, ip)

@@ -1,11 +1,14 @@
 """RBAC：角色、菜单、接口权限的读取与缓存。
 
+角色身份全部来自数据库字段，代码里不再出现具体角色编码：
+  role.is_super    超级管理员，直通全部菜单与接口权限
+  role.login_scope 登录侧别：B（管理后台）、C（C 端）、ANY（两端均可）
+  role.builtin_flag 系统内置角色，不允许删除
 权限快照按用户缓存于 rbac:user:<user_id>，TTL 默认 300 秒；
 授权变更必须主动失效缓存，否则最长要等 TTL 才生效：
   改用户角色 -> invalidate_user_authz
   改角色绑定 -> invalidate_role_authz
   改菜单/权限定义 -> invalidate_all_authz
-ADMIN 角色绕过所有显式授权，直接拥有全部权限与菜单。
 """
 from fastapi import Depends
 from sqlalchemy import select
@@ -24,24 +27,50 @@ from app.common.redis_client import (
 from app.models import Menu, Permission, Role, RoleMenu, RolePermission, User, UserRole
 
 USER_AUTHZ_PREFIX = "rbac:user:"
+# 登录侧别取值：C 端 / 管理后台；ANY 表示两端都允许
+PORTALS = {"b", "c"}
+DEFAULT_SCOPE = "ANY"
 
 
-def _role_codes(db: Session, user: User) -> list[str]:
-    """取用户有效角色编码；未建关联记录时回退到用户表上的单角色字段。"""
-    codes = list(
+def _role_rows(db: Session, user: User) -> list[Role]:
+    """取用户有效角色；未建关联记录时回退到用户表上的单角色字段。"""
+    rows = list(
         db.scalars(
-            select(Role.role_code)
+            select(Role)
             .join(UserRole, UserRole.role_id == Role.id)
-            .where(UserRole.user_id == user.id, Role.deleted == 0, Role.status == 1)
+            .where(
+                UserRole.user_id == user.id,
+                Role.deleted == 0,
+                Role.status == 1,
+            )
+            .order_by(Role.id)
         )
     )
-    if not codes and user.role:
-        codes = [user.role]
-    return sorted(set(codes))
+    if not rows and user.role:
+        rows = list(
+            db.scalars(
+                select(Role).where(
+                    Role.role_code == user.role, Role.deleted == 0, Role.status == 1
+                )
+            )
+        )
+    return rows
+
+
+def login_scopes(roles: list[Role]) -> set[str]:
+    """汇总角色允许的登录侧别，统一小写；未配置按 ANY 处理。"""
+    scopes = {(role.login_scope or DEFAULT_SCOPE).lower() for role in roles}
+    return scopes or {DEFAULT_SCOPE.lower()}
+
+
+def can_login_portal(authz: dict, portal: str) -> bool:
+    """判断权限快照是否允许登录指定侧别（b / c）；无角色时按普通用户处理。"""
+    scopes = set(authz.get("login_scopes") or [])
+    return DEFAULT_SCOPE.lower() in scopes or portal in scopes
 
 
 def _permission_codes(db: Session, role_ids: list[int], is_admin: bool) -> list[str]:
-    """汇总角色对应的接口权限编码；ADMIN 直接返回全部有效权限。"""
+    """汇总角色对应的接口权限编码；超级管理员直接返回全部有效权限。"""
     if is_admin:
         return sorted(
             set(
@@ -121,21 +150,27 @@ def load_user_authz(db: Session, user: User) -> dict:
     if cached:
         return cached
 
-    roles = _role_codes(db, user)
-    role_ids = list(
-        db.scalars(
-            select(Role.id).where(Role.role_code.in_(roles), Role.deleted == 0, Role.status == 1)
-        )
-    )
-    is_admin = "ADMIN" in roles or user.role == "ADMIN"
+    roles = _role_rows(db, user)
+    role_codes = sorted({role.role_code for role in roles})
+    role_ids = [role.id for role in roles]
+    supers = [role.role_code for role in roles if role.is_super]
+    is_admin = bool(supers)
     payload = {
-        "roles": roles,
+        "roles": role_codes,
+        # 主角色只用于展示与令牌兜底：优先超级管理员，否则取第一个有效角色
+        "primary_role": supers[0] if supers else (role_codes[0] if role_codes else user.role),
         "permissions": _permission_codes(db, role_ids, is_admin),
         "menus": _menu_tree(db, role_ids, is_admin),
         "is_admin": is_admin,
+        "login_scopes": sorted(login_scopes(roles)),
     }
     cache_set_json(cache_key, payload, settings.authz_cache_ttl_s)
     return payload
+
+
+def is_admin_user(db: Session, user: User) -> bool:
+    """是否超级管理员：由角色表 is_super 决定，代码不判断具体角色编码。"""
+    return bool(load_user_authz(db, user).get("is_admin"))
 
 
 def invalidate_user_authz(user_id: int) -> None:
@@ -156,7 +191,7 @@ def invalidate_all_authz() -> None:
 
 
 def has_permission(db: Session, user: User, code: str) -> bool:
-    """判断用户是否具备某接口权限，ADMIN 恒为真。"""
+    """判断用户是否具备某接口权限，超级管理员恒为真。"""
     authz = load_user_authz(db, user)
     return authz.get("is_admin") or code in authz.get("permissions", [])
 

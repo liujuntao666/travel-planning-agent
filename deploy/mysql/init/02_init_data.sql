@@ -228,10 +228,10 @@ INSERT INTO `t_content_audit_log` (`id`, `biz_type`, `biz_id`, `conversation_id`
 
 -- ================================================================ RBAC 前置授权
 -- 角色
-INSERT INTO `t_role` (`id`, `role_code`, `role_name`, `description`, `status`) VALUES
-  (1, 'ADMIN', '超级管理员', '拥有全部菜单与接口权限', 1),
-  (2, 'OPERATOR', '运营管理员', '可查看运营日志与业务数据', 1),
-  (3, 'USER', '普通用户', '旅行规划与行程编辑', 1);
+INSERT INTO `t_role` (`id`, `role_code`, `role_name`, `description`, `status`, `is_super`, `login_scope`, `builtin_flag`) VALUES
+  (1, 'ADMIN', '超级管理员', '拥有全部菜单与接口权限', 1, 1, 'B', 1),
+  (2, 'OPERATOR', '运营管理员', '可查看运营日志与业务数据', 1, 0, 'B', 1),
+  (3, 'USER', '普通用户', '旅行规划与行程编辑', 1, 0, 'C', 1);
 
 -- 菜单（前端据此动态渲染）
 INSERT INTO `t_menu` (`id`, `menu_code`, `menu_name`, `parent_id`, `path`, `icon`, `sort_no`, `status`) VALUES

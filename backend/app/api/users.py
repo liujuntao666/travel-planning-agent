@@ -14,7 +14,7 @@ from app.common.config import settings
 from app.common.db import get_db
 from app.common.errors import ForbiddenError, NotFoundError, UnauthorizedError
 from app.common.ratelimit import enforce
-from app.common.rbac import load_user_authz
+from app.common.rbac import can_login_portal, is_admin_user, load_user_authz
 from app.common.security import issue_token
 from app.models import Conversation, User
 from app.profile.service import record_event
@@ -42,6 +42,9 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> 
     if (user.status or 1) != 1:
         raise UnauthorizedError("账号已被禁用")
     authz = load_user_authz(db, user)
+    # 免密通道同样属于 C 端，角色未授权 C 端登录的不从这里取会话
+    if not can_login_portal(authz, "c"):
+        raise ForbiddenError("管理员账号请通过管理后台登录")
     token, expires_in = issue_token(user.id, user.role)
     create_session(
         token,
@@ -110,7 +113,7 @@ def create_conversation(
     # 局部导入避免模块级循环依赖（dialog 又会引用本模块相关的模型/服务）
     from app.agent_core.dialog import create_conversation as _create
 
-    if current.role != "ADMIN" and payload.user_id != current.id:
+    if not is_admin_user(db, current) and payload.user_id != current.id:
         raise ForbiddenError("只能为本人创建会话")
     user = db.scalar(select(User).where(User.id == payload.user_id, User.deleted == 0))
     if not user:

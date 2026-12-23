@@ -20,7 +20,7 @@ const grantError = ref('')
 
 const formOpen = ref(false)
 const editing = ref<Role | null>(null)
-const form = reactive({ role_code: '', role_name: '', description: '', status: 1 })
+const form = reactive({ role_code: '', role_name: '', description: '', status: 1, is_super: 0, login_scope: 'ANY' })
 
 const grantOpen = ref(false)
 const grantRole = ref<Role | null>(null)
@@ -31,6 +31,12 @@ const selectedPermissionIds = ref<number[]>([])
 const grantBusy = ref(false)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
+
+function scopeText(scope?: string) {
+  if (scope === 'B') return '后台'
+  if (scope === 'C') return 'C 端'
+  return '两端'
+}
 
 const menuGroups = computed(() => {
   const roots = allMenus.value.filter((menu) => !menu.parent_id)
@@ -89,6 +95,8 @@ function openCreate() {
   form.role_name = ''
   form.description = ''
   form.status = 1
+  form.is_super = 0
+  form.login_scope = 'ANY'
   formError.value = ''
   formOpen.value = true
 }
@@ -99,6 +107,8 @@ function openEdit(role: Role) {
   form.role_name = role.role_name
   form.description = role.description || ''
   form.status = role.status
+  form.is_super = role.is_super ?? 0
+  form.login_scope = role.login_scope || 'ANY'
   formError.value = ''
   formOpen.value = true
 }
@@ -120,6 +130,8 @@ async function saveRole() {
           role_name: form.role_name.trim(),
           description: form.description.trim() || null,
           status: form.status,
+          is_super: form.is_super,
+          login_scope: form.login_scope,
         },
       })
     } else {
@@ -130,6 +142,8 @@ async function saveRole() {
           role_name: form.role_name.trim(),
           description: form.description.trim() || null,
           status: form.status,
+          is_super: form.is_super,
+          login_scope: form.login_scope,
         },
       })
     }
@@ -241,6 +255,8 @@ onMounted(load)
             <th>角色编码</th>
             <th>角色名称</th>
             <th>描述</th>
+            <th>登录侧别</th>
+            <th>超级管理员</th>
             <th>状态</th>
             <th>创建时间</th>
             <th class="right">操作</th>
@@ -248,16 +264,24 @@ onMounted(load)
         </thead>
         <tbody>
           <tr v-if="loading">
-            <td colspan="7" class="empty">加载中…</td>
+            <td colspan="9" class="empty">加载中…</td>
           </tr>
           <tr v-else-if="!rows.length">
-            <td colspan="7" class="empty">暂无角色</td>
+            <td colspan="9" class="empty">暂无角色</td>
           </tr>
           <tr v-for="role in rows" :key="role.id">
             <td class="mono">{{ role.id }}</td>
             <td><code class="chip mono">{{ role.role_code }}</code></td>
             <td>{{ role.role_name }}</td>
             <td class="muted">{{ role.description || '-' }}</td>
+            <td>
+              <code class="chip mono">{{ scopeText(role.login_scope) }}</code>
+            </td>
+            <td>
+              <span v-if="role.is_super === 1" class="status-dot on">是</span>
+              <span v-else class="muted small">否</span>
+              <span v-if="role.builtin_flag === 1" class="muted small">（内置）</span>
+            </td>
             <td>
               <span class="status-dot" :class="{ on: role.status === 1 }">
                 {{ role.status === 1 ? '启用' : '禁用' }}
@@ -304,7 +328,7 @@ onMounted(load)
     <ModalDialog
       v-if="formOpen"
       :title="editing ? '编辑角色' : '新增角色'"
-      subtitle="角色编码创建后不可修改，内置 ADMIN / USER 角色受保护"
+      subtitle="角色编码创建后不可修改；登录侧别与超级管理员标记均可在本页配置"
       @close="formOpen = false"
     >
       <div v-if="formError" class="alert error">{{ formError }}</div>
@@ -332,6 +356,18 @@ onMounted(load)
             <option :value="1">启用</option>
             <option :value="0">禁用</option>
           </select>
+        </label>
+        <label>
+          登录侧别
+          <select v-model="form.login_scope" class="input select">
+            <option value="ANY">两端均可</option>
+            <option value="B">仅管理后台</option>
+            <option value="C">仅 C 端</option>
+          </select>
+        </label>
+        <label class="checkbox-row">
+          <input v-model.number="form.is_super" type="checkbox" :true-value="1" :false-value="0" />
+          超级管理员（直通全部菜单与接口权限）
         </label>
       </div>
       <template #footer>

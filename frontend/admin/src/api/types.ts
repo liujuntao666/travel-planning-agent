@@ -55,6 +55,9 @@ export interface Role {
   role_name: string
   description: string | null
   status: number
+  is_super?: number
+  login_scope?: string
+  builtin_flag?: number
   created_at: string | null
 }
 

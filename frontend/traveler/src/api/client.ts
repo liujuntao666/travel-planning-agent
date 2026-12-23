@@ -115,13 +115,21 @@ export const api = {
   captcha: () => request<CaptchaResult>('/auth/captcha'),
 
   passwordLogin: async (payload: PasswordLoginPayload) => {
-    const data = await request<AuthSession>('/auth/login', { method: 'POST', data: payload })
+    // channel=c 声明这是 C 端登录，后端会拒绝管理员/运营账号，避免两套前端串用
+    const data = await request<AuthSession>('/auth/login', {
+      method: 'POST',
+      data: { ...payload, channel: 'c' },
+    })
     setToken(data.access_token)
     return data
   },
 
   register: async (payload: RegisterPayload) => {
-    const data = await request<AuthSession>('/auth/register', { method: 'POST', data: payload })
+    // 注册只在 C 端开放，channel=c 让后端明确这条链路属于 C 端
+    const data = await request<AuthSession>('/auth/register', {
+      method: 'POST',
+      data: { ...payload, channel: 'c' },
+    })
     setToken(data.access_token)
     return data
   },

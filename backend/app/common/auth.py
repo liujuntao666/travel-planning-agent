@@ -36,15 +36,26 @@ def get_current_user(
         raise UnauthorizedError("用户不存在")
     if (user.status or 1) != 1:
         raise UnauthorizedError("账号已被禁用")
+    # 把权限快照挂在用户对象上，供 ensure_owner / require_roles 复用，避免重复查库；
+    # 延迟导入是为了避开 rbac 与本模块的循环依赖
+    from app.common.rbac import load_user_authz
+
+    user.authz = load_user_authz(db, user)
     return user
 
 
+def user_authz(user: User) -> dict:
+    """取挂在当前用户上的权限快照；非请求上下文调用时返回空快照。"""
+    return getattr(user, "authz", None) or {}
+
+
 def require_roles(*roles: str):
-    """RBAC：限定角色集合，ADMIN 默认拥有全部权限。"""
+    """RBAC：限定角色编码集合，超级管理员由角色表 is_super 决定，不写死编码。"""
 
     def dependency(user: User = Depends(get_current_user)) -> User:
-        """命中角色白名单或为 ADMIN 才放行，否则 403。"""
-        if user.role not in roles and user.role != "ADMIN":
+        """命中角色白名单或为超级管理员才放行，否则 403。"""
+        authz = user_authz(user)
+        if not authz.get("is_admin") and not set(roles) & set(authz.get("roles") or []):
             raise ForbiddenError("当前角色无权访问该资源")
         return user
 
@@ -52,8 +63,8 @@ def require_roles(*roles: str):
 
 
 def ensure_owner(user: User, owner_id: int) -> None:
-    """数据归属校验：ADMIN 放行，其余用户只能操作自己的资源。"""
-    if user.role == "ADMIN":
+    """数据归属校验：超级管理员放行，其余用户只能操作自己的资源。"""
+    if user_authz(user).get("is_admin"):
         return
     if owner_id != user.id:
         raise ForbiddenError("无权访问他人的资源")

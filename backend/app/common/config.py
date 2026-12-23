@@ -119,6 +119,12 @@ class Settings(BaseSettings):
     seed_admin_password: str = "123456"
     seed_demo_username: str = "traveler"
     seed_demo_password: str = "123456"
+    # 无有效角色时的兜底角色编码；仅作为旧单角色字段的默认值，权限判定仍走角色表
+    default_role_code: str = "USER"
+
+    # 日志：队列化写入，避免高并发下请求线程直接阻塞在磁盘 IO
+    log_queue_enabled: bool = True
+    log_queue_size: int = 10000
 
     # 幂等控制：Idempotency-Key 记录保留时长，过期后可复用同一标识
     idempotency_ttl_s: int = 86400

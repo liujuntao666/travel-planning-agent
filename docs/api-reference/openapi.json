@@ -80,7 +80,7 @@
           "auth"
         ],
         "summary": "Login",
-        "description": "密码登录：限流 → 锁定 → 验证码 → 密码 → 状态，五道检查顺序固定不可调换。",
+        "description": "密码登录：限流 → 锁定 → 验证码 → 密码 → 状态 → 侧别，检查顺序固定不可调换。",
         "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {
@@ -222,18 +222,6 @@
           {
             "HTTPBearer": []
           }
-        ],
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
         ]
       }
     },
@@ -282,18 +270,6 @@
         "security": [
           {
             "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ]
       }
@@ -513,6 +489,88 @@
         }
       }
     },
+    "/api/v1/admin/events": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Event Stats",
+        "description": "行为事件量：按天 × 事件类型聚合 t_user_event，供大屏堆叠柱状图使用。\n\n与 overview/trend 共用 _overview_guard，返回按天补齐的 items，\n前端不需要自己补零；types 给出区间内的事件类型总量与排序，作为图例来源。",
+        "operationId": "event_stats_api_v1_admin_events_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 30,
+              "minimum": 1,
+              "default": 7,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Event Stats Api V1 Admin Events Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/tags": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Tag Distribution",
+        "description": "标签分布：按标签维度（t_tag_dict.category）聚合命中人数与占比。\n\n同一用户在同一维度可能命中多个标签，因此维度命中人数必须按 distinct 用户去重，\n不能用标签命中数直接相加；占比的分母统一取未删除用户总数。",
+        "operationId": "tag_distribution_api_v1_admin_tags_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Tag Distribution Api V1 Admin Tags Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/roles": {
       "get": {
         "tags": [
@@ -678,19 +736,7 @@
               }
             }
           }
-        },
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
-        ]
+        }
       }
     },
     "/api/v1/admin/roles/{role_id}": {
@@ -699,7 +745,7 @@
           "admin"
         ],
         "summary": "Update Role",
-        "description": "修改角色名称/描述/状态；ADMIN 角色禁止禁用，成功后失效该角色下所有用户的权限缓存。",
+        "description": "修改角色属性；超级管理员角色不能被禁用或降级，成功后失效该角色下所有用户权限缓存。",
         "operationId": "update_role_api_v1_admin_roles__role_id__patch",
         "security": [
           {
@@ -714,16 +760,6 @@
             "schema": {
               "type": "integer",
               "title": "Role Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -782,16 +818,6 @@
             "schema": {
               "type": "integer",
               "title": "Role Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -893,16 +919,6 @@
               "type": "integer",
               "title": "Role Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "requestBody": {
@@ -962,16 +978,6 @@
             "schema": {
               "type": "integer",
               "title": "Role Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -1193,19 +1199,7 @@
               }
             }
           }
-        },
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
-        ]
+        }
       }
     },
     "/api/v1/admin/menus/{menu_id}": {
@@ -1229,16 +1223,6 @@
             "schema": {
               "type": "integer",
               "title": "Menu Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -1297,16 +1281,6 @@
             "schema": {
               "type": "integer",
               "title": "Menu Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -1518,19 +1492,7 @@
               }
             }
           }
-        },
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
-        ]
+        }
       }
     },
     "/api/v1/admin/permissions/{permission_id}": {
@@ -1554,16 +1516,6 @@
             "schema": {
               "type": "integer",
               "title": "Permission Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -1622,16 +1574,6 @@
             "schema": {
               "type": "integer",
               "title": "Permission Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -1821,16 +1763,6 @@
               "type": "integer",
               "title": "User Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "requestBody": {
@@ -1960,19 +1892,7 @@
               }
             }
           }
-        },
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
-        ]
+        }
       }
     },
     "/api/v1/users/{user_id}": {
@@ -2071,19 +1991,7 @@
               }
             }
           }
-        },
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
-        ]
+        }
       },
       "get": {
         "tags": [
@@ -2291,16 +2199,6 @@
               "type": "integer",
               "title": "Conversation Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "responses": {
@@ -2350,16 +2248,6 @@
             "schema": {
               "type": "integer",
               "title": "Conversation Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -2662,16 +2550,6 @@
               "type": "integer",
               "title": "Trip Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "requestBody": {
@@ -2730,16 +2608,6 @@
               "type": "integer",
               "title": "Trip Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "responses": {
@@ -2789,16 +2657,6 @@
             "schema": {
               "type": "integer",
               "title": "Trip Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -2850,16 +2708,6 @@
               "type": "integer",
               "title": "Trip Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "responses": {
@@ -2907,16 +2755,6 @@
             "schema": {
               "type": "integer",
               "title": "Trip Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -3218,16 +3056,6 @@
               "type": "integer",
               "title": "Version Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "responses": {
@@ -3286,16 +3114,6 @@
             "schema": {
               "type": "integer",
               "title": "Item Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -3364,16 +3182,6 @@
               "type": "integer",
               "title": "Item Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "responses": {
@@ -3432,16 +3240,6 @@
             "schema": {
               "type": "integer",
               "title": "Item Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -3502,16 +3300,6 @@
             "schema": {
               "type": "integer",
               "title": "Trip Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -3582,16 +3370,6 @@
               "type": "integer",
               "title": "Lodging Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "requestBody": {
@@ -3652,16 +3430,6 @@
               "type": "integer",
               "title": "Trip Id"
             }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ],
         "responses": {
@@ -3711,16 +3479,6 @@
             "schema": {
               "type": "integer",
               "title": "Trip Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -3944,18 +3702,6 @@
           {
             "HTTPBearer": []
           }
-        ],
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
         ]
       }
     },
@@ -3989,16 +3735,6 @@
             "schema": {
               "type": "integer",
               "title": "Index"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -4099,16 +3835,6 @@
             "schema": {
               "type": "string",
               "title": "File Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -4939,18 +4665,6 @@
           {
             "HTTPBearer": []
           }
-        ],
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
         ]
       }
     },
@@ -4979,18 +4693,6 @@
         "security": [
           {
             "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
           }
         ]
       }
@@ -5118,16 +4820,6 @@
             "schema": {
               "type": "integer",
               "title": "Thread Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -5349,19 +5041,7 @@
               }
             }
           }
-        },
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
-        ]
+        }
       }
     },
     "/api/v1/ops/routes/{route_id}": {
@@ -5385,16 +5065,6 @@
             "schema": {
               "type": "integer",
               "title": "Route Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -5453,16 +5123,6 @@
             "schema": {
               "type": "integer",
               "title": "Route Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -5657,19 +5317,7 @@
               }
             }
           }
-        },
-        "parameters": [
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
-            }
-          }
-        ]
+        }
       }
     },
     "/api/v1/ops/personas/{persona_id}": {
@@ -5693,16 +5341,6 @@
             "schema": {
               "type": "integer",
               "title": "Persona Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -5761,16 +5399,6 @@
             "schema": {
               "type": "integer",
               "title": "Persona Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "description": "唯一请求标识，1–64 字符，建议 UUID；重复提交相同标识会回放首次成功响应",
-            "schema": {
-              "type": "string",
-              "maxLength": 64
             }
           }
         ],
@@ -6649,6 +6277,21 @@
             "maxLength": 64,
             "minLength": 1,
             "title": "Password"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "c",
+                  "b"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
           }
         },
         "type": "object",
@@ -6959,6 +6602,21 @@
               }
             ],
             "title": "Phone"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "c",
+                  "b"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
           }
         },
         "type": "object",
@@ -7037,6 +6695,25 @@
             ],
             "title": "Status",
             "default": 1
+          },
+          "is_super": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "title": "Is Super",
+            "default": 0
+          },
+          "login_scope": {
+            "type": "string",
+            "enum": [
+              "B",
+              "C",
+              "ANY"
+            ],
+            "title": "Login Scope",
+            "default": "ANY"
           }
         },
         "type": "object",
@@ -7101,6 +6778,37 @@
               }
             ],
             "title": "Status"
+          },
+          "is_super": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  0,
+                  1
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Super"
+          },
+          "login_scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "B",
+                  "C",
+                  "ANY"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Login Scope"
           }
         },
         "type": "object",
@@ -7368,19 +7076,5 @@
         "scheme": "bearer"
       }
     }
-  },
-  "servers": [
-    {
-      "url": "http://localhost:8001",
-      "description": "后端直连（Docker 端口映射）"
-    },
-    {
-      "url": "http://localhost:8080",
-      "description": "C 端前端 Nginx 代理"
-    },
-    {
-      "url": "http://localhost:8081",
-      "description": "管理后台 Nginx 代理"
-    }
-  ]
+  }
 }

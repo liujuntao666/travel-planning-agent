@@ -10,13 +10,21 @@ from app.models.base import AuditMixin, Base, PKMixin
 
 
 class Role(Base, PKMixin, AuditMixin):
-    """角色；role_code 为业务唯一标识（如 ADMIN/USER），status=1 才参与授权。"""
+    """角色；role_code 为业务唯一标识，权限判定改由下列属性驱动，不写死编码。
+
+    is_super：超级管理员，直通全部菜单与接口权限；
+    login_scope：登录侧别，B=仅管理后台、C=仅 C 端、ANY=两端；
+    builtin_flag：系统内置角色，接口层禁止删除。
+    """
     __tablename__ = "t_role"
 
     role_code: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
     role_name: Mapped[str] = mapped_column(String(64), nullable=False)
     description: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    is_super: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    login_scope: Mapped[str] = mapped_column(String(8), default="ANY", server_default="ANY")
+    builtin_flag: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class Menu(Base, PKMixin, AuditMixin):
