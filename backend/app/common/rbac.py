@@ -36,6 +36,7 @@ PORTALS = {"b", "c"}
 DEFAULT_SCOPE = "ANY"
 
 
+# 取用户有效角色，没关联记录就回退用户表单角色字段｜RBAC(3)
 def _role_rows(db: Session, user: User) -> list[Role]:
     """取用户有效角色；未建关联记录时回退到用户表上的单角色字段。"""
     rows = list(
@@ -61,18 +62,21 @@ def _role_rows(db: Session, user: User) -> list[Role]:
     return rows
 
 
+# 汇总角色允许登录的侧别 B/C/ANY，没配就按 ANY 算｜RBAC(1)
 def login_scopes(roles: list[Role]) -> set[str]:
     """汇总角色允许的登录侧别，统一小写；未配置按 ANY 处理。"""
     scopes = {(role.login_scope or DEFAULT_SCOPE).lower() for role in roles}
     return scopes or {DEFAULT_SCOPE.lower()}
 
 
+# 判断快照能不能登录该端，ANY 表示两端都放行｜RBAC(1)
 def can_login_portal(authz: dict, portal: str) -> bool:
     """判断权限快照是否允许登录指定侧别（b / c）；无角色时按普通用户处理。"""
     scopes = set(authz.get("login_scopes") or [])
     return DEFAULT_SCOPE.lower() in scopes or portal in scopes
 
 
+# 汇总角色的接口权限码，超管直接返回全量权限｜RBAC(2)
 def _permission_codes(db: Session, role_ids: list[int], is_admin: bool) -> list[str]:
     """汇总角色对应的接口权限编码；超级管理员直接返回全部有效权限。"""
     if is_admin:
@@ -102,6 +106,7 @@ def _permission_codes(db: Session, role_ids: list[int], is_admin: bool) -> list[
     )
 
 
+# 拼菜单树，父节点不可见时子节点提升成根节点｜RBAC(3)
 def _menu_tree(db: Session, role_ids: list[int], is_admin: bool) -> list[dict]:
     """构建菜单树；父节点不在可见集合内时，子节点会被提升为根节点。"""
     if is_admin:
@@ -147,6 +152,7 @@ def _menu_tree(db: Session, role_ids: list[int], is_admin: bool) -> list[dict]:
     return roots
 
 
+# 权限快照按用户缓存在 Redis，未命中回源查库重建｜RBAC(1)
 def load_user_authz(db: Session, user: User) -> dict:
     """取用户权限快照，优先读缓存；未命中时只放一个请求回源，其余短暂等待后重读。
 
@@ -156,6 +162,7 @@ def load_user_authz(db: Session, user: User) -> dict:
     cache_key = f"{USER_AUTHZ_PREFIX}{user.id}"
     cached = cache_get_json(cache_key)
     if cached:
+        # 命中缓存直接返回，这一层不打数据库
         return cached
 
     with rebuild_lock(cache_key, ttl_s=5, wait_s=0.15) as leader:
@@ -182,16 +189,19 @@ def load_user_authz(db: Session, user: User) -> dict:
     return payload
 
 
+# 是否超管只看角色表 is_super，代码里不写死角色编码
 def is_admin_user(db: Session, user: User) -> bool:
     """是否超级管理员：由角色表 is_super 决定，代码不判断具体角色编码。"""
     return bool(load_user_authz(db, user).get("is_admin"))
 
 
+# 改用户角色后删单个快照键，下次请求自动重建｜RBAC(3)
 def invalidate_user_authz(user_id: int) -> None:
     """单个用户的角色变更后调用，下一次请求会重建快照。"""
     cache_delete(f"{USER_AUTHZ_PREFIX}{user_id}")
 
 
+# 改角色绑定后，批量删掉该角色下所有用户的快照｜RBAC(3)
 def invalidate_role_authz(db: Session, role_id: int) -> None:
     """角色绑定变更后，失效该角色下所有用户的快照。"""
     user_ids = list(db.scalars(select(UserRole.user_id).where(UserRole.role_id == role_id)))
@@ -199,17 +209,20 @@ def invalidate_role_authz(db: Session, role_id: int) -> None:
         invalidate_user_authz(user_id)
 
 
+# 改菜单或权限定义后按前缀清空全部快照｜RBAC(3)
 def invalidate_all_authz() -> None:
     """菜单/权限定义变更后，所有用户的权限快照都需要重建。"""
     cache_delete_pattern(f"{USER_AUTHZ_PREFIX}*")
 
 
+# 判断用户有没有某个接口权限码，超管恒为真｜RBAC(2)
 def has_permission(db: Session, user: User, code: str) -> bool:
     """判断用户是否具备某接口权限，超级管理员恒为真。"""
     authz = load_user_authz(db, user)
     return authz.get("is_admin") or code in authz.get("permissions", [])
 
 
+# 生成接口权限校验依赖，等价 Spring 的 @PreAuthorize｜RBAC(2)
 def require_permission(code: str):
     """接口级权限校验，等价于 Spring Security 的 @PreAuthorize。"""
 

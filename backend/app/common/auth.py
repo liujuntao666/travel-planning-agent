@@ -19,6 +19,7 @@ from app.models import Conversation, Trip, User
 bearer_scheme = HTTPBearer(auto_error=False, description="登录接口返回的 Bearer 令牌")
 
 
+# 令牌验签后再查 Redis 会话，两关都过才算登录｜RBAC(1)
 def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
@@ -33,6 +34,7 @@ def get_current_user(
     if not session or int(session.get("user_id", 0)) != int(payload.get("sub", 0)):
         raise UnauthorizedError("登录会话已失效，请重新登录")
     touch_session(token)  # 滑动续期会话 TTL，但令牌自身 exp 仍是硬上限
+    # 账号可能已被软删除或禁用，令牌没到期也要挡住
     user = db.scalar(select(User).where(User.id == int(payload.get("sub", 0)), User.deleted == 0))
     if not user:
         raise UnauthorizedError("用户不存在")
@@ -46,11 +48,13 @@ def get_current_user(
     return user
 
 
+# 直接取挂在用户对象上的权限快照，省一次查库
 def user_authz(user: User) -> dict:
     """取挂在当前用户上的权限快照；非请求上下文调用时返回空快照。"""
     return getattr(user, "authz", None) or {}
 
 
+# 生成角色白名单依赖，超管由 is_super 直接放行｜RBAC(1)
 def require_roles(*roles: str):
     """RBAC：限定角色编码集合，超级管理员由角色表 is_super 决定，不写死编码。"""
 
@@ -64,6 +68,7 @@ def require_roles(*roles: str):
     return dependency
 
 
+# 数据级越权校验：非超管只能动自己的数据｜RBAC(2)
 def ensure_owner(user: User, owner_id: int) -> None:
     """数据归属校验：超级管理员放行，其余用户只能操作自己的资源。"""
     if user_authz(user).get("is_admin"):
@@ -72,6 +77,7 @@ def ensure_owner(user: User, owner_id: int) -> None:
         raise ForbiddenError("无权访问他人的资源")
 
 
+# 取会话并校验归属，不存在和越权分开报错
 def get_owned_conversation(db: Session, conversation_id: int, user: User) -> Conversation:
     """按 ID 取未删除会话并校验归属；不存在与无权访问分别报错。"""
     conversation = db.scalar(
@@ -83,6 +89,7 @@ def get_owned_conversation(db: Session, conversation_id: int, user: User) -> Con
     return conversation
 
 
+# 取行程并校验归属，不存在和越权分开报错
 def get_owned_trip(db: Session, trip_id: int, user: User) -> Trip:
     """按 ID 取未删除行程并校验归属；不存在与无权访问分别报错。"""
     trip = db.scalar(select(Trip).where(Trip.id == trip_id, Trip.deleted == 0))

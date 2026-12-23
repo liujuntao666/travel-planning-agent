@@ -49,12 +49,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.method == "OPTIONS" or not path.startswith(settings.api_prefix):
             return await call_next(request)
         if path in WHITELIST:
+            # 白名单路径免鉴权，登录、验证码、文档都靠它放行
             return await call_next(request)
         # 公开分享页按令牌访问，整段前缀免登录；令牌本身即访问凭证
         if path.startswith(f"{settings.api_prefix}/public/"):
             return await call_next(request)
 
         authorization = request.headers.get("Authorization", "")
+        # 没带 Bearer 头直接拒，业务代码根本不会执行
         if not authorization.startswith("Bearer "):
             return _unauthorized("缺少访问令牌")
         token = authorization[7:].strip()
@@ -71,6 +73,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+# 拼一个和业务异常同构的 401 响应体，前端统一处理
 def _unauthorized(message: str) -> JSONResponse:
     """与业务异常保持同构的 401 响应，便于前端统一处理。"""
     return JSONResponse(status_code=401, content={"code": "UNAUTHORIZED", "message": message})

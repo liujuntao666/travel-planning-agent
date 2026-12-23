@@ -18,6 +18,7 @@ ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 COLORS = ["#0f766e", "#b45309", "#1d4ed8", "#9f1239", "#4d7c0f", "#6b21a8"]
 
 
+# 出 4 位验证码 SVG，答案只存 Redis 小写形式
 def generate_captcha() -> dict:
     """生成 4 位验证码与 SVG 图，答案入库后返回 data URI；debug 模式额外回传明文。"""
     code = "".join(secrets.choice(ALPHABET) for _ in range(4))
@@ -75,9 +76,11 @@ def generate_captcha() -> dict:
     return payload
 
 
+# 校验验证码，先删键再比对，同一个码只能试一次
 def verify_captcha(captcha_id: str, code: str) -> bool:
     """校验验证码：先删键再比对，保证一次性；键已过期或缺失一律返回 False。"""
     if not captcha_id or not code:
+        # 缺参数直接判失败，别白读一次 Redis
         return False
     client = get_redis()
     key = f"{CAPTCHA_PREFIX}{captcha_id}"

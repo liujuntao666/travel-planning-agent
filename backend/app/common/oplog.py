@@ -24,6 +24,7 @@ log = get_logger(__name__)
 MAX_SNAPSHOT = 4000
 
 
+# 按字段名取对象快照，时间字段转 ISO 字符串
 def snapshot(obj: Any, fields: Iterable[str]) -> dict:
     """按字段名取对象快照；时间转 ISO 字符串，其余交给 json 的 default 处理。"""
     data: dict[str, Any] = {}
@@ -35,6 +36,7 @@ def snapshot(obj: Any, fields: Iterable[str]) -> dict:
     return data
 
 
+# 快照转 JSON 文本，超长截断防止日志表被撑爆
 def _dump(payload: dict | None) -> str | None:
     """快照序列化为 JSON 文本；超长时截断并标注，避免日志行过长。"""
     if payload is None:
@@ -43,6 +45,7 @@ def _dump(payload: dict | None) -> str | None:
     return text if len(text) <= MAX_SNAPSHOT else text[:MAX_SNAPSHOT] + "…(截断)"
 
 
+# 取真实来源 IP，优先代理透传的 X-Forwarded-For
 def _client_ip(request: Request | None) -> str | None:
     """取真实来源 IP：优先代理透传的 X-Forwarded-For，其次连接地址。"""
     if request is None:
@@ -53,6 +56,7 @@ def _client_ip(request: Request | None) -> str | None:
     return request.client.host if request.client else None
 
 
+# 取 trace_id，方便和访问日志对齐排查
 def _trace_id(request: Request | None) -> str | None:
     """取请求追踪号，便于与访问日志对齐排查。"""
     if request is None:
@@ -60,6 +64,7 @@ def _trace_id(request: Request | None) -> str | None:
     return getattr(request.state, "trace_id", None) or request.headers.get("x-trace-id")
 
 
+# 插一条审计日志，只 add 不 commit，跟着业务事务一起提交
 def record(
     db: Session,
     operator: User | None,
@@ -99,6 +104,7 @@ def record(
     db.add(row)
 
 
+# 登录成功失败都留痕，密码字段只写 ***
 def record_login(
     db: Session,
     request: Request | None,
@@ -128,4 +134,5 @@ def record_login(
         result=result,
         operator_name=username,
     )
+    # 登录失败分支会抛异常，这里自己 commit 保证日志一定落地
     db.commit()

@@ -67,6 +67,7 @@ RESET_CODE_INVALID = "验证码无效或已过期"
 log = get_logger(__name__)
 
 
+# 验证码摘要用 HMAC，缓存泄露也还原不出原始 6 位码
 def _code_digest(code: str) -> str:
     """验证码只有 6 位、可穷举，用带服务端密钥的 HMAC 存摘要，缓存泄露也无法离线还原。"""
     return hmac.new(
@@ -74,6 +75,7 @@ def _code_digest(code: str) -> str:
     ).hexdigest()
 
 
+# 取客户端 IP：优先 X-Forwarded-For，限流和失败锁定都按它算
 def client_ip(request: Request) -> str:
     # 优先取 X-Forwarded-For 的第一个地址；该头只有在可信反向代理改写时才可靠，
     # 直接暴露到公网时客户端可伪造，限流与锁定会因此失效，部署时需注意
@@ -83,6 +85,7 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+# 用户对象转 dict：邮箱手机号都是密文，给前端前先解密
 def _user_dict(user: User) -> dict:
     return {
         "id": user.id,
@@ -99,11 +102,13 @@ def _user_dict(user: User) -> dict:
     }
 
 
+# 主角色只做展示兜底，真正鉴权还是走 load_user_authz
 def _primary_role(authz: dict, user: User) -> str:
     # 令牌与会话里只存一个主角色，仅用于展示和兜底；真正的权限判定始终走 load_user_authz
     return authz.get("primary_role") or user.role
 
 
+# 组装登录响应：把 roles/permissions/menus 一并给前端
 def _login_payload(db: Session, user: User, token: str, expires_in: int, authz: dict) -> dict:
     return {
         "user": _user_dict(user),
@@ -117,6 +122,7 @@ def _login_payload(db: Session, user: User, token: str, expires_in: int, authz: 
     }
 
 
+# 登录侧别校验：C 端只放 C/ANY，B 端只放 B/ANY，查角色表配置
 def _ensure_channel_allowed(authz: dict, channel: str | None) -> None:
     """按角色的 login_scope 校验登录侧别：C 端只放 C/ANY，B 端只放 B/ANY。
 
@@ -132,6 +138,7 @@ def _ensure_channel_allowed(authz: dict, channel: str | None) -> None:
         raise ForbiddenError("普通用户请通过 C 端登录")
 
 
+# 签发 JWT 后再建 Redis 会话，两步都成才算登录完成
 def _issue_login(db: Session, user: User, ip: str) -> dict:
     # 先按当前 RBAC 快照签发 JWT，再在 Redis 建会话；两步都完成才算登录成功
     authz = load_user_authz(db, user)
@@ -150,12 +157,14 @@ def _issue_login(db: Session, user: User, ip: str) -> dict:
     return _login_payload(db, user, token, expires_in, authz)
 
 
+# 验证码接口：答案只进 Redis，响应只给 captcha_id 和图片
 @router.get("/captcha")
 def captcha() -> dict:
     """生成图形验证码，返回 captcha_id 与图片；答案只存 Redis，不随响应下发。"""
     return generate_captcha()
 
 
+# 注册接口：IP 限流 + 验证码 + 唯一校验，成功即登录
 @router.post("/register")
 def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db)) -> dict:
     """注册并直接登录：IP 限流 + 验证码校验，用户名/open_id 唯一，注册成功即签发会话。"""
@@ -202,10 +211,12 @@ def register(payload: RegisterIn, request: Request, db: Session = Depends(get_db
     if role:
         # 角色表被清空时不阻塞注册，权限由 load_user_authz 回退到 user.role
         db.add(UserRole(user_id=user.id, role_id=role.id))
+    # 用户和角色一次提交，避免留下半成品账号
     db.commit()
     return _issue_login(db, user, ip)  # 注册即登录，省去前端再跳一次登录
 
 
+# 密码登录：六道检查顺序固定，先便宜后昂贵，最后才发令牌
 @router.post("/login")
 def login(payload: PasswordLoginIn, request: Request, db: Session = Depends(get_db)) -> dict:
     """密码登录：限流 → 锁定 → 验证码 → 密码 → 状态 → 侧别，检查顺序固定不可调换。"""
@@ -266,17 +277,20 @@ def login(payload: PasswordLoginIn, request: Request, db: Session = Depends(get_
     return issued
 
 
+# 登出接口：只吊销当前令牌对应会话，其他设备不受影响
 @router.post("/logout")
 def logout(
     current: User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> dict:
     """登出：只吊销当前令牌对应的会话，其他设备不受影响；无令牌也返回成功以保持幂等。"""
+    # 没带令牌就跳过吊销，仍返回成功以保证幂等
     if credentials:
         revoke_session(credentials.credentials, current.id)
     return {"message": "已安全退出登录"}
 
 
+# 当前用户接口：返回 RBAC 快照和在线会话数，权限读缓存
 @router.get("/me")
 def me(current: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
     """返回当前用户、RBAC 快照与在线会话数；权限读 Redis 缓存，不每次全量查库。"""
@@ -294,6 +308,7 @@ def me(current: User = Depends(get_current_user), db: Session = Depends(get_db))
     }
 
 
+# 改资料接口：只改请求体里出现过的字段，没传就保持原值
 @router.patch("/profile")
 def update_profile(
     payload: ProfileUpdateIn,
@@ -328,11 +343,13 @@ def update_profile(
         current.phone = encrypt(payload.phone) if payload.phone else None
         current.phone_hash = blind_index(payload.phone, "phone")
 
+    # 提交后刷新，返回给前端的是最新解密资料
     db.commit()
     db.refresh(current)
     return {"message": "个人资料已更新", "user": _user_dict(current)}
 
 
+# 改密接口：验原密码后更新，并踢掉除本机外的其他会话
 @router.post("/password/change")
 def change_password(
     payload: PasswordChangeIn,
@@ -353,6 +370,7 @@ def change_password(
         raise ValidationError("新密码不能与原密码相同")
 
     current.password_hash = hash_password(payload.new_password)
+    # 改密先落库再吊销会话，顺序别反
     db.commit()
 
     revoked = 0
@@ -365,6 +383,7 @@ def change_password(
     return {"message": message, "revoked_sessions": revoked}
 
 
+# 找回密码接口：验证码 + 账号限频，验证码只存摘要、异步发信
 @router.post("/password/forgot")
 def forgot_password(
     payload: ForgotPasswordIn,
@@ -393,6 +412,7 @@ def forgot_password(
         "message": "如果账号存在且已绑定邮箱，验证码已发送；未收到请联系管理员",
         "expires_in": settings.password_reset_ttl_s,
     }
+    # 账号查不到也返回同一响应，不给枚举信号
     if not user:
         return response
 
@@ -418,6 +438,7 @@ def forgot_password(
     return response
 
 
+# 重置密码接口：账号 + 一次性验证码，改密后清会话和权限缓存
 @router.post("/password/reset")
 def reset_password(
     payload: ResetPasswordIn, request: Request, db: Session = Depends(get_db)
@@ -453,6 +474,7 @@ def reset_password(
         cache_set(attempt_key, str(attempts + 1), settings.password_reset_ttl_s)
         raise ValidationError(RESET_CODE_INVALID)
 
+    # 全部校验通过才动密码，失败分支一律不改库
     user.password_hash = hash_password(payload.new_password)
     db.commit()
     cache_delete(code_key, attempt_key)  # 一次性语义：用后即删，防重放

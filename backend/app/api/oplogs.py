@@ -42,6 +42,7 @@ def _log_dict(row: OperationLog) -> dict:
     }
 
 
+# 操作日志分页查询，权限 system:oplog:read（router 级已统一挂）
 @router.get("/operations")
 def list_operations(
     operator: str | None = Query(None, max_length=64, description="操作人账号，模糊匹配"),
@@ -54,6 +55,7 @@ def list_operations(
 ) -> dict:
     """按条件分页查询操作日志，默认按时间倒序，最新的排在最前。"""
     stmt = select(OperationLog).where(OperationLog.deleted == 0)
+    # 五个过滤条件都是可选的，传了才 and 上去
     if operator:
         stmt = stmt.where(OperationLog.operator_name.contains(operator))
     if module:

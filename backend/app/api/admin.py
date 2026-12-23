@@ -174,6 +174,7 @@ def _overview_guard(
     return current
 
 
+# 后台总览卡片数字，要 rbac:role:list 或 system:log:read
 @router.get("/overview", dependencies=[Depends(_overview_guard)])
 def overview(db: Session = Depends(get_db)) -> dict:
     """后台总览：RBAC 计数 + 业务运营指标（行程、会话、导出、工具调用降级率）。"""
@@ -186,6 +187,7 @@ def overview(db: Session = Depends(get_db)) -> dict:
             ToolCallLog.deleted == 0, ToolCallLog.degrade_flag == 1
         )
     ) or 0
+    # 降级率 = 降级调用 / 总调用，分母为 0 时直接返回 0.0
     return {
         "roles": db.scalar(select(func.count()).select_from(Role).where(Role.deleted == 0)) or 0,
         "menus": db.scalar(select(func.count()).select_from(Menu).where(Menu.deleted == 0)) or 0,
@@ -221,6 +223,7 @@ def overview(db: Session = Depends(get_db)) -> dict:
     }
 
 
+# 近 N 天经营趋势折线数据，权限同上：rbac:role:list 或 system:log:read
 @router.get("/trend", dependencies=[Depends(_overview_guard)])
 def trend(
     days: int = Query(7, ge=1, le=30),
@@ -230,6 +233,7 @@ def trend(
     start = date.today() - timedelta(days=days - 1)
     since = datetime.combine(start, time.min)
 
+    # 小工具：按天分组统计某列，*conds 用来塞软删、状态这类过滤
     def daily(column, *conds) -> dict[str, int]:
         rows = db.execute(
             select(func.date(column), func.count())
@@ -257,6 +261,7 @@ def trend(
     return {"days": days, "items": items}
 
 
+# 行为事件按天×类型聚合，权限同上：rbac:role:list 或 system:log:read
 @router.get("/events", dependencies=[Depends(_overview_guard)])
 def event_stats(
     days: int = Query(7, ge=1, le=30),
@@ -294,6 +299,7 @@ def event_stats(
     return {"days": days, "total": sum(totals.values()), "types": types, "items": items}
 
 
+# 用户标签分布统计，权限同上：rbac:role:list 或 system:log:read
 @router.get("/tags", dependencies=[Depends(_overview_guard)])
 def tag_distribution(db: Session = Depends(get_db)) -> dict:
     """标签分布：按标签维度（t_tag_dict.category）聚合命中人数与占比。
@@ -335,6 +341,7 @@ def tag_distribution(db: Session = Depends(get_db)) -> dict:
     def ratio(hits: int) -> float:
         return round(hits / total_users * 100, 2) if total_users else 0.0
 
+    # 先把标签按维度分桶，再挂回维度结果里，省一次前端分组
     tags_by_dim: dict[str, list[dict]] = {}
     for category, tag_code, tag_name, hits in tag_rows:
         tags_by_dim.setdefault(category, []).append(
@@ -358,6 +365,7 @@ def tag_distribution(db: Session = Depends(get_db)) -> dict:
 
 
 # ------------------------------------------------------------------ 角色
+# 角色分页列表，需要 rbac:role:list
 @router.get("/roles", dependencies=[Depends(require_permission("rbac:role:list"))])
 def list_roles(
     keyword: str | None = Query(None, max_length=64),
@@ -371,6 +379,7 @@ def list_roles(
         stmt = stmt.where(or_(Role.role_code.contains(keyword), Role.role_name.contains(keyword)))
     if status is not None:
         stmt = stmt.where(Role.status == status)
+    # 排序字段只认白名单，乱传的字段会被忽略走默认排序
     page = paginate(
         db, stmt, page_params,
         allowed_sort={"id": Role.id, "role_code": Role.role_code,
@@ -381,6 +390,7 @@ def list_roles(
     return page
 
 
+# 新建角色，需要 rbac:role:create
 @router.post("/roles", dependencies=[Depends(require_permission("rbac:role:create"))])
 def create_role(
     payload: RoleCreateIn,
@@ -400,6 +410,7 @@ def create_role(
         is_super=payload.is_super,
         login_scope=payload.login_scope,
     )
+    # 先 flush 拿到自增 id，审计日志才记得下 target_id
     db.add(role)
     db.flush()
     record(db, operator, "rbac", "CREATE", "t_role", role.id,
@@ -409,6 +420,7 @@ def create_role(
     return _role_dict(role)
 
 
+# 改角色属性，需要 rbac:role:update
 @router.patch("/roles/{role_id}", dependencies=[Depends(require_permission("rbac:role:update"))])
 def update_role(
     role_id: int,
@@ -435,6 +447,7 @@ def update_role(
     return _role_dict(role)
 
 
+# 删角色（软删），需要 rbac:role:delete
 @router.delete("/roles/{role_id}", dependencies=[Depends(require_permission("rbac:role:delete"))])
 def delete_role(role_id: int, db: Session = Depends(get_db)) -> dict:
     """软删角色并清理关联授权；内置角色受保护，提交前先失效受影响用户的权限缓存。"""
@@ -457,11 +470,13 @@ def delete_role(role_id: int, db: Session = Depends(get_db)) -> dict:
     return {"id": role_id, "deleted": True}
 
 
+# 查角色已有的菜单/权限 id，需要 rbac:role:list
 @router.get("/roles/{role_id}/grants",
             dependencies=[Depends(require_permission("rbac:role:list"))])
 def role_grants(role_id: int, db: Session = Depends(get_db)) -> dict:
     """查询角色已授权的菜单与接口权限 id，供前端回显勾选状态。"""
     _get_role(db, role_id)
+    # 只回 id 列表，前端拿全量菜单/权限自己比对着勾
     menu_ids = list(db.scalars(select(RoleMenu.menu_id).where(RoleMenu.role_id == role_id)))
     permission_ids = list(
         db.scalars(select(RolePermission.permission_id).where(RolePermission.role_id == role_id))
@@ -469,6 +484,7 @@ def role_grants(role_id: int, db: Session = Depends(get_db)) -> dict:
     return {"role_id": role_id, "menu_ids": menu_ids, "permission_ids": permission_ids}
 
 
+# 给角色配菜单（覆盖式），需要 rbac:role:grant
 @router.put("/roles/{role_id}/menus",
             dependencies=[Depends(require_permission("rbac:role:grant"))])
 def grant_menus(role_id: int, payload: MenuIdsIn, db: Session = Depends(get_db)) -> dict:
@@ -493,6 +509,7 @@ def grant_menus(role_id: int, payload: MenuIdsIn, db: Session = Depends(get_db))
     return {"role_id": role_id, "menu_ids": sorted(set(payload.menu_ids))}
 
 
+# 给角色配接口权限（覆盖式），需要 rbac:role:grant
 @router.put("/roles/{role_id}/permissions",
             dependencies=[Depends(require_permission("rbac:role:grant"))])
 def grant_permissions(
@@ -524,6 +541,7 @@ def grant_permissions(
 
 
 # ------------------------------------------------------------------ 菜单
+# 菜单分页列表，需要 rbac:menu:list
 @router.get("/menus", dependencies=[Depends(require_permission("rbac:menu:list"))])
 def list_menus(
     keyword: str | None = Query(None, max_length=64),
@@ -550,6 +568,7 @@ def list_menus(
     return page
 
 
+# 新建菜单，需要 rbac:menu:create
 @router.post("/menus", dependencies=[Depends(require_permission("rbac:menu:create"))])
 def create_menu(payload: MenuCreateIn, db: Session = Depends(get_db)) -> dict:
     """新建菜单：menu_code 唯一、父级必须存在；菜单定义变化影响所有人，提交后全量失效权限缓存。"""
@@ -566,6 +585,7 @@ def create_menu(payload: MenuCreateIn, db: Session = Depends(get_db)) -> dict:
     return _menu_dict(menu)
 
 
+# 改菜单，需要 rbac:menu:update
 @router.patch("/menus/{menu_id}", dependencies=[Depends(require_permission("rbac:menu:update"))])
 def update_menu(menu_id: int, payload: MenuUpdateIn, db: Session = Depends(get_db)) -> dict:
     """修改菜单：只校验「不能以自身为父级」，不检测多层级循环；提交后全量失效权限缓存。"""
@@ -583,6 +603,7 @@ def update_menu(menu_id: int, payload: MenuUpdateIn, db: Session = Depends(get_d
     return _menu_dict(menu)
 
 
+# 删菜单（软删），需要 rbac:menu:delete
 @router.delete("/menus/{menu_id}",
                dependencies=[Depends(require_permission("rbac:menu:delete"))])
 def delete_menu(menu_id: int, db: Session = Depends(get_db)) -> dict:
@@ -599,6 +620,7 @@ def delete_menu(menu_id: int, db: Session = Depends(get_db)) -> dict:
 
 
 # ------------------------------------------------------------------ 接口权限
+# 接口权限分页列表，需要 rbac:permission:list
 @router.get("/permissions",
             dependencies=[Depends(require_permission("rbac:permission:list"))])
 def list_permissions(
@@ -630,6 +652,7 @@ def list_permissions(
     return page
 
 
+# 新建接口权限，需要 rbac:permission:create
 @router.post("/permissions",
              dependencies=[Depends(require_permission("rbac:permission:create"))])
 def create_permission(payload: PermissionCreateIn, db: Session = Depends(get_db)) -> dict:
@@ -645,6 +668,7 @@ def create_permission(payload: PermissionCreateIn, db: Session = Depends(get_db)
     return _permission_dict(permission)
 
 
+# 改接口权限，需要 rbac:permission:update
 @router.patch("/permissions/{permission_id}",
               dependencies=[Depends(require_permission("rbac:permission:update"))])
 def update_permission(
@@ -659,6 +683,7 @@ def update_permission(
     return _permission_dict(permission)
 
 
+# 删接口权限（软删），需要 rbac:permission:delete
 @router.delete("/permissions/{permission_id}",
                dependencies=[Depends(require_permission("rbac:permission:delete"))])
 def delete_permission(permission_id: int, db: Session = Depends(get_db)) -> dict:
@@ -674,6 +699,7 @@ def delete_permission(permission_id: int, db: Session = Depends(get_db)) -> dict
 
 
 # ------------------------------------------------------------------ 用户授权
+# 用户分页列表，需要 rbac:user:list
 @router.get("/users", dependencies=[Depends(require_permission("rbac:user:list"))])
 def list_users(
     keyword: str | None = Query(None, max_length=64),
@@ -711,10 +737,12 @@ def list_users(
                       "created_at": User.created_at, "last_login_at": User.last_login_at},
         default_sort="id:desc",
     )
+    # 出参统一走 _user_dict，手机号邮箱在这层就脱敏了
     page["items"] = [_user_dict(db, u) for u in page["items"]]
     return page
 
 
+# 给用户分配角色，需要 rbac:user:grant
 @router.put("/users/{user_id}/roles",
             dependencies=[Depends(require_permission("rbac:user:grant"))])
 def grant_user_roles(
@@ -761,6 +789,7 @@ def grant_user_roles(
     return _user_dict(db, user)
 
 
+# 查某用户当前生效权限快照，需要 rbac:user:list
 @router.get("/users/{user_id}/authz",
             dependencies=[Depends(require_permission("rbac:user:list"))])
 def user_authz(user_id: int, db: Session = Depends(get_db)) -> dict:
@@ -768,6 +797,7 @@ def user_authz(user_id: int, db: Session = Depends(get_db)) -> dict:
     user = db.scalar(select(User).where(User.id == user_id, User.deleted == 0))
     if not user:
         raise NotFoundError("用户不存在")
+    # load_user_authz 读的是缓存快照，看到的就是实际生效的那份权限
     authz = load_user_authz(db, user)
     return {
         "user_id": user.id,
@@ -781,6 +811,7 @@ def user_authz(user_id: int, db: Session = Depends(get_db)) -> dict:
 
 # ------------------------------------------------------------------ 业务数据（只读）
 # 运营只能看，不能改用户行程与消息；写操作仍走用户自己的 trips/conversations 接口。
+# 后台行程列表（只读），需要 system:trip:read
 @router.get("/trips", dependencies=[Depends(require_permission("system:trip:read"))])
 def admin_trip_list(
     keyword: str | None = Query(None, max_length=64),
@@ -809,6 +840,7 @@ def admin_trip_list(
         allowed_sort={"id": Trip.id, "created_at": Trip.created_at, "day_count": Trip.day_count},
         default_sort="id:desc",
     )
+    # 本页涉及的用户一次查完，别在循环里逐行查
     owner_ids = {row.user_id for row in page["items"]}
     owners = {
         user.id: user
@@ -840,6 +872,7 @@ def admin_trip_list(
     return page
 
 
+# 后台行程详情（只读），需要 system:trip:read
 @router.get("/trips/{trip_id}",
             dependencies=[Depends(require_permission("system:trip:read"))])
 def admin_trip_detail(trip_id: int, db: Session = Depends(get_db)) -> dict:
@@ -883,6 +916,7 @@ def admin_trip_detail(trip_id: int, db: Session = Depends(get_db)) -> dict:
     }
 
 
+# 后台会话列表（只读），需要 system:conversation:read
 @router.get("/conversations",
             dependencies=[Depends(require_permission("system:conversation:read"))])
 def admin_conversation_list(
@@ -923,6 +957,7 @@ def admin_conversation_list(
     return page
 
 
+# 看单个会话的消息明细，需要 system:conversation:read
 @router.get("/conversations/{conversation_id}/messages",
             dependencies=[Depends(require_permission("system:conversation:read"))])
 def admin_conversation_messages(
@@ -959,6 +994,7 @@ def admin_conversation_messages(
     return page
 
 
+# 后台导出记录列表，需要 system:export:read
 @router.get("/exports", dependencies=[Depends(require_permission("system:export:read"))])
 def admin_export_list(
     format: str | None = Query(None, max_length=16),
@@ -985,6 +1021,7 @@ def admin_export_list(
     owners = {
         user.id: user for user in db.scalars(select(User).where(User.id.in_(owner_ids)))
     } if owner_ids else {}
+    # 下载链接只给「导出成功且没过期」的记录，其它一律返回 None
     items = []
     for row in page["items"]:
         trip = trips.get(row.trip_id)

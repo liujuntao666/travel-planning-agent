@@ -24,6 +24,7 @@ from app.schemas.requests import ConversationIn, LoginIn
 router = APIRouter(tags=["users"])
 
 
+# 演示用 OpenID 免密登录：共享限流、查库建会话并记日志
 @router.post("/users/login")
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> dict:
     """演示用 OpenID 免密登录：保留多登录方式，同时接入 Redis 会话与限流。
@@ -39,6 +40,7 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> 
         "登录请求过于频繁，请稍后再试",
     )
     user = get_or_create_user(db, payload.open_id, payload.nickname, payload.source)
+    # 首次出现的 open_id 在这里落库，后面建会话要用这个 id
     db.commit()
     if (user.status or 1) != 1:
         record_login(db, request, username=user.username, user=user,
@@ -50,6 +52,7 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> 
         record_login(db, request, username=user.username, user=user,
                      result="FAILURE", reason="非 C 端账号", channel="c")
         raise ForbiddenError("管理员账号请通过管理后台登录")
+    # 签发令牌后写 Redis 会话，和密码登录保持一致
     token, expires_in = issue_token(user.id, user.role)
     create_session(
         token,

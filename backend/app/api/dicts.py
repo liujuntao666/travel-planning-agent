@@ -62,6 +62,7 @@ def _tag_dict(row: TagDict) -> dict:
 
 
 # ------------------------------------------------------------------ 行程风格
+# 行程风格分页列表，需要 system:dict:read
 @router.get("/styles", dependencies=[Depends(require_permission(DICT_READ))])
 def list_styles(
     keyword: str | None = Query(None, max_length=64),
@@ -89,6 +90,7 @@ def list_styles(
     return page
 
 
+# 新增行程风格，需要 system:dict:write
 @router.post("/styles")
 def create_style(
     payload: StyleCreateIn,
@@ -108,10 +110,12 @@ def create_style(
     record(db, operator, "dict", "CREATE", "t_trip_style", row.id,
            f"新增行程风格 {row.style_code}", None, snapshot(row, STYLE_FIELDS), request)
     db.commit()
+    # 提交后再清缓存，C 端下次读自己重建
     cache_delete(*STYLE_CACHE_KEYS)
     return _style_dict(row)
 
 
+# 修改行程风格，需要 system:dict:write
 @router.patch("/styles/{style_id}")
 def update_style(
     style_id: int,
@@ -127,6 +131,7 @@ def update_style(
     before = snapshot(row, STYLE_FIELDS)
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(row, field, value)
+    # 改完再校验一次上下限，只传一个字段也能拦住
     if (row.min_poi_per_day or 0) > (row.max_poi_per_day or 0):
         raise ConflictError("每日点位下限不能大于上限")
     db.flush()
@@ -137,6 +142,7 @@ def update_style(
     return _style_dict(row)
 
 
+# 删除行程风格，需要 system:dict:write
 @router.delete("/styles/{style_id}")
 def delete_style(
     style_id: int,
@@ -158,6 +164,7 @@ def delete_style(
 
 
 # ------------------------------------------------------------------ 标签字典
+# 标签字典分页列表，需要 system:dict:read
 @router.get("/tags", dependencies=[Depends(require_permission(DICT_READ))])
 def list_tags(
     keyword: str | None = Query(None, max_length=64),
@@ -188,6 +195,7 @@ def list_tags(
     return page
 
 
+# 新增标签字典，需要 system:dict:write
 @router.post("/tags")
 def create_tag(
     payload: TagCreateIn,
@@ -205,10 +213,12 @@ def create_tag(
     record(db, operator, "dict", "CREATE", "t_tag_dict", row.id,
            f"新增标签 {row.tag_code}", None, snapshot(row, TAG_FIELDS), request)
     db.commit()
+    # 标签只影响聚合字典，风格列表那个 key 不用动
     cache_delete(*TAG_CACHE_KEYS)
     return _tag_dict(row)
 
 
+# 修改标签字典，需要 system:dict:write
 @router.patch("/tags/{tag_id}")
 def update_tag(
     tag_id: int,
@@ -232,6 +242,7 @@ def update_tag(
     return _tag_dict(row)
 
 
+# 删除标签字典，需要 system:dict:write
 @router.delete("/tags/{tag_id}")
 def delete_tag(
     tag_id: int,

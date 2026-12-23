@@ -27,6 +27,7 @@ PREFIX = "enc:v1:"
 _NONCE_SIZE = 12
 
 
+# 派生加密密钥与盲索引密钥，lru_cache 保证进程内只算一次
 @lru_cache(maxsize=1)
 def _material() -> tuple[bytes, bytes]:
     """派生加密密钥与盲索引密钥：同一进程只算一次，避免每次加解密都做哈希。"""
@@ -38,22 +39,26 @@ def _material() -> tuple[bytes, bytes]:
     return master, blind_key
 
 
+# AES-256-GCM 加密字段，随机 nonce 后加 enc:v1: 前缀
 def encrypt(value: str | None) -> str | None:
     """加密单个字段；空值原样返回，已是密文的重复加密视为调用错误。"""
     if not value:
         return value
     if value.startswith(PREFIX):
+        # 已经是密文就别二次加密，直接返回
         return value
     nonce = os.urandom(_NONCE_SIZE)
     cipher = AESGCM(_material()[0]).encrypt(nonce, value.encode("utf-8"), None)
     return PREFIX + base64.b64encode(nonce + cipher).decode("ascii")
 
 
+# 解密字段，没有前缀的历史明文原样返回
 def decrypt(value: str | None) -> str | None:
     """解密字段；历史明文（无前缀）直接返回，保证老数据仍可登录与找回密码。"""
     if not value:
         return value
     if not value.startswith(PREFIX):
+        # 老数据是明文，没前缀直接返回，保证兼容
         return value
     try:
         raw = base64.b64decode(value[len(PREFIX):])
@@ -65,6 +70,7 @@ def decrypt(value: str | None) -> str | None:
         return ""
 
 
+# 生成 HMAC 盲索引，供手机号邮箱等值查询
 def blind_index(value: str | None, kind: str = "text") -> str | None:
     """生成 HMAC 盲索引；kind 用于区分字段，避免邮箱与手机号撞值。"""
     if not value:
@@ -74,6 +80,7 @@ def blind_index(value: str | None, kind: str = "text") -> str | None:
     return hmac.new(_material()[1], message, hashlib.sha256).hexdigest()
 
 
+# 手机号脱敏，保留前 3 后 4，太短就整体打码
 def mask_phone(value: str | None) -> str | None:
     """手机号脱敏：保留前 3 后 4，长度不足时整体打码。"""
     plain = decrypt(value)
@@ -84,6 +91,7 @@ def mask_phone(value: str | None) -> str | None:
     return f"{plain[:3]}****{plain[-4:]}"
 
 
+# 邮箱脱敏，保留首字符和域名，如 z***@example.com
 def mask_email(value: str | None) -> str | None:
     """邮箱脱敏：保留首字符与域名，例如 z***@example.com。"""
     plain = decrypt(value)

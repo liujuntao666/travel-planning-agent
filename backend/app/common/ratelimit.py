@@ -15,6 +15,7 @@ RATE_PREFIX = "rate:"
 LOGIN_FAIL_PREFIX = "login:fail:"
 
 
+# 固定窗口计数，窗口内首次自增时才设过期时间
 def hit(key: str, limit: int, window_s: int) -> bool:
     """计数并返回是否仍在阈值内。首次计数时设置窗口过期时间。"""
     client = get_redis()
@@ -26,18 +27,21 @@ def hit(key: str, limit: int, window_s: int) -> bool:
     return count <= limit
 
 
+# 超过阈值抛 429，被拒的请求也已经计入窗口
 def enforce(key: str, limit: int, window_s: int, message: str) -> None:
     """超限即抛 429；命中计数发生在抛错之前，所以被拒请求同样计入窗口。"""
     if not hit(key, limit, window_s):
         raise TooManyRequestsError(message)
 
 
+# 登录失败按账号和 IP 各记一次，返回两维度的累计次数
 def record_login_failure(account: str, ip: str) -> tuple[int, int]:
     """账号与 IP 各记一次失败，返回两个维度的累计次数；账号统一转小写避免大小写绕过。"""
     client = get_redis()
     account_key = f"{LOGIN_FAIL_PREFIX}account:{account.lower()}"
     ip_key = f"{LOGIN_FAIL_PREFIX}ip:{ip}"
     account_count = client.incr(account_key)
+    # 首次失败才设过期，锁定窗口从第一次失败开始算
     if account_count == 1:
         client.expire(account_key, settings.login_lock_s)
     ip_count = client.incr(ip_key)
@@ -46,6 +50,7 @@ def record_login_failure(account: str, ip: str) -> tuple[int, int]:
     return account_count, ip_count
 
 
+# 查两个维度的失败次数，任一触顶就算锁定，只读不写
 def login_locked(account: str, ip: str) -> bool:
     """任一维度达到失败上限即视为锁定；只读不写，不延长锁定时间。"""
     client = get_redis()
@@ -56,6 +61,7 @@ def login_locked(account: str, ip: str) -> bool:
     )
 
 
+# 登录成功把账号和 IP 的失败计数一起清零
 def clear_login_failures(account: str, ip: str) -> None:
     """登录成功后同时清零账号与 IP 计数，避免误伤同一出口 IP 的其他用户。"""
     get_redis().delete(
