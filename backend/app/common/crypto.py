@@ -7,6 +7,9 @@
    因此额外存一列 HMAC-SHA256 盲索引，索引不可逆，只用于等值匹配；
 3. 密钥来自 FIELD_ENCRYPTION_KEY，缺省时由 auth_secret 派生，仅够开发自测。
 """
+# ★ 答辩定位 · 敏感数据｜评分点：安全策略「数据库敏感数据加密」
+#   encrypt / decrypt：AES-256-GCM + 随机 nonce，密文带 enc:v1: 前缀
+#   blind_index() 供手机号/邮箱等值查询；mask_phone / mask_email 供页面脱敏
 import base64
 import hashlib
 import hmac

@@ -4,6 +4,9 @@
 读接口只要求 system:dict:read，写接口要求 system:dict:write；
 每次写操作都写一条操作审计日志，并失效 C 端的字典缓存。
 """
+# ★ 答辩定位 · 字典管理｜评分点：基础公共功能「字典管理」
+#   styles / tags 两套字典 CRUD，读 system:dict:read、写 system:dict:write
+#   写操作记审计快照，并失效 dict:styles / dict:all 缓存
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session

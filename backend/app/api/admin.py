@@ -5,6 +5,9 @@ get_current_user 的会话校验和 load_user_authz 的权限快照缓存。
 写操作提交后按影响面失效缓存：只影响某角色用 invalidate_role_authz，
 菜单/权限定义变更用 invalidate_all_authz，用户角色变更用 invalidate_user_authz。
 """
+# ★ 答辩定位 · 后台管理｜评分点：RBAC(2) 接口权限、RBAC(3) 角色授权增删改
+#   角色/菜单/权限三组 CRUD，grant_menus() / grant_permissions() 授权后失效快照
+#   users 分配角色；trips / conversations / exports 为只读查询页
 from datetime import date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, Query, Request

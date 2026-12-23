@@ -3,6 +3,8 @@
 令牌只证明「签名有效」，是否仍登录以 Redis 会话为准，
 所以这里必须同时校验两者，单看令牌无法实现主动下线。
 """
+# ★ 答辩定位 · 请求身份｜评分点：RBAC(1)(2)
+#   get_current_user() 令牌 + Redis 会话双校验；ensure_owner() 做数据级越权校验
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select

@@ -5,6 +5,8 @@
   auth:user_sessions:<user_id>     该用户所有会话摘要的集合，用于批量吊销。
 两级键都只存令牌摘要，不落明文令牌。
 """
+# ★ 答辩定位 · 会话存储｜评分点：RBAC(4) 令牌与会话
+#   键用令牌摘要；revoke_session / revoke_user_sessions 支持登出、改密与踢下线
 import json
 import time
 

@@ -10,6 +10,9 @@
   改角色绑定 -> invalidate_role_authz
   改菜单/权限定义 -> invalidate_all_authz
 """
+# ★ 答辩定位 · 权限核心｜评分点：RBAC(2) 接口权限、RBAC(3) 角色授权
+#   load_user_authz() 组装角色/权限码/菜单树并写入 rbac:user:<id> 缓存
+#   require_permission() 接口级拦截；三个 invalidate_* 对应三种失效粒度
 from fastapi import Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session

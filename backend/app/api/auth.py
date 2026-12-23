@@ -4,6 +4,9 @@
 除验证码、注册、登录、找回与重置外，其余接口都要求 Bearer 令牌，依赖
 get_current_user 做会话校验、load_user_authz 取权限快照；限流与失败锁定共用 Redis 计数。
 """
+# ★ 答辩定位 · 认证接口｜评分点：RBAC(1) 登录返回权限、RBAC(4) 令牌
+#   login() 六道检查 → _issue_login() 签发令牌并建 Redis 会话 → me() 返回权限快照
+#   change_password() 改密后吊销其它会话；logout() 只吊销当前令牌
 import hashlib
 import hmac
 import secrets
@@ -29,6 +32,7 @@ from app.common.db import get_db
 from app.common.errors import ConflictError, ForbiddenError, UnauthorizedError, ValidationError
 from app.common.logging import get_logger
 from app.common.notify import send_reset_code
+from app.common.oplog import record_login
 from app.common.ratelimit import (
     clear_login_failures,
     enforce,
@@ -217,9 +221,13 @@ def login(payload: PasswordLoginIn, request: Request, db: Session = Depends(get_
     )
     # 2) 账号或 IP 失败次数达阈值则临时锁定，避免继续消耗昂贵的密码校验
     if login_locked(payload.username, ip):
+        record_login(db, request, username=payload.username, user=None,
+                     result="FAILURE", reason="账号临时锁定", channel=payload.channel)
         raise UnauthorizedError("登录失败次数过多，账号已临时锁定，请稍后再试")
     # 3) 验证码在查库前校验，防止脚本直接压到数据库
     if not verify_captcha(payload.captcha_id, payload.captcha_code):
+        record_login(db, request, username=payload.username, user=None,
+                     result="FAILURE", reason="验证码错误", channel=payload.channel)
         raise ValidationError("验证码错误或已失效")
 
     # 4) 账号不存在与密码错误合并成同一句提示，避免账号枚举
@@ -227,20 +235,35 @@ def login(payload: PasswordLoginIn, request: Request, db: Session = Depends(get_
         select(User).where(User.username == payload.username, User.deleted == 0)
     )
     if not user or not verify_password(payload.password, user.password_hash):
+        # 账号不存在时 user 为 None，靠 operator_name 记下被尝试的用户名
+        record_login(db, request, username=payload.username, user=user,
+                     result="FAILURE", reason="账号或密码错误", channel=payload.channel)
         record_login_failure(payload.username, ip)  # 只在失败时计数
         raise UnauthorizedError("账号或密码错误")
     # 5) 密码正确后再判状态，禁用账号同样返回 401 但不计入失败次数
     if (user.status or 1) != 1:
+        record_login(db, request, username=payload.username, user=user,
+                     result="FAILURE", reason="账号已被禁用", channel=payload.channel)
         raise UnauthorizedError("账号已被禁用，请联系管理员")
 
     # 6) 侧别校验：C 端不接受管理后台账号，B 端不接受普通用户，避免两套前端互相串用
-    _ensure_channel_allowed(load_user_authz(db, user), payload.channel)
+    try:
+        _ensure_channel_allowed(load_user_authz(db, user), payload.channel)
+    except ForbiddenError as exc:
+        # 侧别不匹配也是一次登录尝试，记下原因后原样抛出
+        record_login(db, request, username=payload.username, user=user,
+                     result="FAILURE", reason=str(exc), channel=payload.channel)
+        raise
 
     # 登录成功必须清零失败计数，否则窗口内继续累计会误触发锁定
     clear_login_failures(payload.username, ip)
     user.last_login_at = datetime.now()
     db.commit()
-    return _issue_login(db, user, ip)
+    issued = _issue_login(db, user, ip)
+    # 会话签发成功后才记成功，避免 Redis 异常时留下一条假的「登录成功」
+    record_login(db, request, username=user.username, user=user,
+                 result="SUCCESS", reason="登录成功", channel=payload.channel)
+    return issued
 
 
 @router.post("/logout")

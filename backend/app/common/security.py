@@ -3,6 +3,9 @@
 令牌本身不含敏感信息、也不可撤销，真正失效依赖 Redis 会话是否存在，
 两者必须同时校验才能做到「改密/踢下线立即生效」。
 """
+# ★ 答辩定位 · 密码与令牌｜评分点：RBAC(4) 令牌
+#   hash_password / verify_password：PBKDF2-SHA256 + 随机盐 + 恒定时间比较
+#   issue_token / decode_token：HMAC-SHA256 签名 + 过期校验，无状态但有 Redis 会话兜底
 import base64
 import hashlib
 import hmac

@@ -13,6 +13,7 @@ from app.common.auth_session import create_session
 from app.common.config import settings
 from app.common.db import get_db
 from app.common.errors import ForbiddenError, NotFoundError, UnauthorizedError
+from app.common.oplog import record_login
 from app.common.ratelimit import enforce
 from app.common.rbac import can_login_portal, is_admin_user, load_user_authz
 from app.common.security import issue_token
@@ -40,10 +41,14 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> 
     user = get_or_create_user(db, payload.open_id, payload.nickname, payload.source)
     db.commit()
     if (user.status or 1) != 1:
+        record_login(db, request, username=user.username, user=user,
+                     result="FAILURE", reason="账号已被禁用", channel="c")
         raise UnauthorizedError("账号已被禁用")
     authz = load_user_authz(db, user)
     # 免密通道同样属于 C 端，角色未授权 C 端登录的不从这里取会话
     if not can_login_portal(authz, "c"):
+        record_login(db, request, username=user.username, user=user,
+                     result="FAILURE", reason="非 C 端账号", channel="c")
         raise ForbiddenError("管理员账号请通过管理后台登录")
     token, expires_in = issue_token(user.id, user.role)
     create_session(
@@ -56,6 +61,8 @@ def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> 
         permissions=authz.get("permissions", []),
         ip=ip,
     )
+    record_login(db, request, username=user.username, user=user,
+                 result="SUCCESS", reason="免密登录成功", channel="c")
     return {
         "id": user.id,
         "open_id": user.open_id,

@@ -10,6 +10,7 @@
 #     令牌签名有效 + Redis 会话存在 + 会话里的 user_id 与令牌 sub 一致。
 #     之所以还要查 Redis 会话，是因为无状态令牌本身无法主动踢下线。
 # ══════════════════════════════════════════════════════════════════
+# ★ 答辩定位 · 过滤器：白名单 → 验签 → Redis 会话存在 → user_id 一致，四关全过才放行
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 

@@ -4,6 +4,9 @@
 因此临界点两侧可能出现接近 2 倍限额的瞬时流量，这是固定窗口的已知取舍。
 登录失败按「账号」与「IP」两个维度独立计数，任一维度触顶即锁定。
 """
+# ★ 答辩定位 · 限流与锁定｜评分点：安全策略「暴力破解防护」
+#   enforce() 固定窗口限流（超限 429）；record_login_failure() 账号与 IP 双维度计数
+#   login_locked() 达到上限即锁定；clear_login_failures() 登录成功清零
 from app.common.config import settings
 from app.common.errors import TooManyRequestsError
 from app.common.redis_client import get_redis

@@ -3,6 +3,8 @@
 日志只追加不修改，查询侧不接受任何写操作；权限码 system:oplog:read。
 before_json/after_json 原样返回，前端做并排对比，必要时可按快照人工回填。
 """
+# ★ 答辩定位 · 操作日志查询｜评分点：日志技术「操作日志如何获取」
+#   只读接口；权限码 system:oplog:read；before/after 快照原样返回供前端并排对比
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
@@ -43,7 +45,7 @@ def _log_dict(row: OperationLog) -> dict:
 @router.get("/operations")
 def list_operations(
     operator: str | None = Query(None, max_length=64, description="操作人账号，模糊匹配"),
-    module: str | None = Query(None, max_length=32, description="模块：rbac/ops/dict/file"),
+    module: str | None = Query(None, max_length=32, description="模块：auth/rbac/ops/dict/file"),
     action: str | None = Query(None, max_length=32, description="动作：CREATE/UPDATE/DELETE/GRANT"),
     start: datetime | None = Query(None, description="起始时间，含"),
     end: datetime | None = Query(None, description="结束时间，含"),

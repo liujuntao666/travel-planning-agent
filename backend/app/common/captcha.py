@@ -3,6 +3,8 @@
 键 captcha:<captcha_id> 只存小写答案，TTL 默认 120 秒；
 校验时无论成功失败都先删除键，即一次请求只能尝试一次，防止暴力枚举。
 """
+# ★ 答辩定位 · 图形验证码｜评分点：安全策略「登录防护」
+#   generate_captcha() 出 SVG 题；verify_captcha() 先删后比，一次性防重放
 import base64
 import random
 import secrets
