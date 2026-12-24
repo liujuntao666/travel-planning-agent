@@ -671,12 +671,40 @@ def _cheapest_hotel(city: str, hotels: list[dict], current_price: float) -> dict
     return best if float(best.get("price_min") or 0) < current_price else None
 
 
+def _apply_floor_fares(legs: list[dict]) -> list[str]:
+    """机票只有估算区间，预算核算取的是区间中位数，容易把「其实买得到」的方案误判为超支。
+
+    这里只把航班腿改成区间最低价重新计价，不删景点、不降住宿，对行程内容零损伤；
+    高铁等有确切票价的腿不动，缺 price_min 的腿也不动，避免凭空造出一个价格。
+    """
+    notes: list[str] = []
+    for leg in legs:
+        if leg.get("transport_type") != "FLIGHT":
+            continue
+        floor = leg.get("price_min")
+        current = leg.get("price")
+        # 没有下限或没有当前价时保持原值：前者无法重算，后者说明这段根本没取到票价
+        if floor is None or current is None:
+            continue
+        floor = float(floor)
+        if floor <= 0 or floor >= float(current):
+            continue
+        leg["price"] = floor
+        leg["price_basis"] = "MIN"
+        notes.append(
+            f"{leg.get('from_city')}→{leg.get('to_city')} 航班改按区间最低价 "
+            f"{floor:.0f} 元/人计入预算"
+        )
+    return notes
+
+
 def _fit_budget(days: list[dict], legs: list[dict], hotels: list[dict], input_: PlanInput,
                 level: str, budget: dict) -> dict:
-    """把超支方案往预算内压：先砍收费景点，再降住宿档次，交通不动。
+    """把超支方案往预算内压：机票先按最低价重算，再砍收费景点，最后降住宿档次。
 
-    顺序取舍：景点可逆且不影响既定班次，对体验损害最小；住宿降档改变居住品质，
-    因此放到第二轮。最多 8 轮防止极端预算下反复削减；压到底仍超支时如实保留结论，
+    顺序取舍：机票重算只换计价口径、不动行程内容，代价最小，所以放在第一轮；
+    景点可逆且不影响既定班次，对体验损害次之；住宿降档改变居住品质，放到最后。
+    最多 8 轮防止极端预算下反复削减；压到底仍超支时如实保留结论，
     由 fit_hint 说明缺口主要来自交通，而不是假装达标。
     """
     limit = budget.get("budget_total")
@@ -685,6 +713,12 @@ def _fit_budget(days: list[dict], legs: list[dict], hotels: list[dict], input_: 
     people = max(input_.people, 1)
     rooms = max(1, (people + 1) // 2)
     fit_notes: list[str] = []
+    # 第一轮：机票按区间最低价重算。中位数计价会高估预算，先还原到可售下限再决定砍不砍内容
+    fare_notes = _apply_floor_fares(legs)
+    fare_applied = bool(fare_notes)
+    if fare_applied:
+        budget = _budget(days, legs, input_, level)
+        fit_notes.extend(fare_notes)
     for _ in range(8):
         if budget["total"] <= limit:
             break
@@ -732,6 +766,9 @@ def _fit_budget(days: list[dict], legs: list[dict], hotels: list[dict], input_: 
 
     if fit_notes:
         budget["fit_notes"] = fit_notes
+    # 后续轮次会重算 budget 覆盖整个字典，所以标记要等最终结果出来再写回
+    if fare_applied:
+        budget["fare_floor"] = True
     remaining = round(budget["total"] - limit, 2)
     if remaining > 0:
         budget["fit_hint"] = f"已尽力压缩，仍超预算约 {remaining:.0f} 元，缺口主要来自往返交通"
