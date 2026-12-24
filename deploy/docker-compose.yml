@@ -66,9 +66,8 @@ services:
   kafka:
     image: apache/kafka:3.9.0
     container_name: travel-kafka
-    # 可选组件：默认不启动，事件流默认走 Redis Stream。
-    # 需要演示 Kafka 时：docker compose --profile events up -d，并在 .env 设 KAFKA_BOOTSTRAP_SERVERS=kafka:9092
-    profiles: ["events"]
+    # 行为事件流：默认启动，与 mysql、redis 一样参与编排
+    # 连不上时后端会自动降级 Redis Stream，不会阻塞主链路
     ports:
       - "9092:9092"
     environment:

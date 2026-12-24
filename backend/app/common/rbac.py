@@ -19,8 +19,9 @@ from sqlalchemy.orm import Session
 
 from app.common.auth import get_current_user
 from app.common.config import settings
-from app.common.db import get_db
+from app.common.db import SessionLocal, get_db
 from app.common.errors import ForbiddenError
+from app.common.logging import get_logger
 from app.common.redis_client import (
     cache_delete,
     cache_delete_pattern,
@@ -34,6 +35,8 @@ USER_AUTHZ_PREFIX = "rbac:user:"
 # 登录侧别取值：C 端 / 管理后台；ANY 表示两端都允许
 PORTALS = {"b", "c"}
 DEFAULT_SCOPE = "ANY"
+
+log = get_logger(__name__)
 
 
 # 取用户有效角色，没关联记录就回退用户表单角色字段｜RBAC(3)
@@ -224,7 +227,11 @@ def has_permission(db: Session, user: User, code: str) -> bool:
 
 # 生成接口权限校验依赖，等价 Spring 的 @PreAuthorize｜RBAC(2)
 def require_permission(code: str):
-    """接口级权限校验，等价于 Spring Security 的 @PreAuthorize。"""
+    """接口级权限校验，等价于 Spring Security 的 @PreAuthorize。
+
+    返回的依赖函数上打了 permission_code 标记，启动时据此自动把权限点同步进
+    t_permission，避免「代码里有、权限表里没有」需要手工补录。
+    """
 
     def dependency(
         current: User = Depends(get_current_user), db: Session = Depends(get_db)
@@ -234,4 +241,118 @@ def require_permission(code: str):
             raise ForbiddenError(f"缺少接口权限：{code}")
         return current
 
+    dependency.permission_code = code  # type: ignore[attr-defined]
     return dependency
+
+
+def _iter_api_routes(routes, prefix: str = ""):
+    """逐层展开路由，产出 (APIRoute, 完整前缀)。
+
+    FastAPI 0.159 起 include_router 不再立刻展开，而是存成 _IncludedRouter，
+    子路由保存的是相对路径，必须用 include 时的 prefix 拼成完整地址。
+    """
+    from fastapi.routing import APIRoute
+
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield route, prefix
+            continue
+        inner = getattr(route, "original_router", None)
+        if inner is not None:
+            context = getattr(route, "include_context", None)
+            yield from _iter_api_routes(inner.routes, prefix + getattr(context, "prefix", ""))
+
+
+def collect_route_permissions(app) -> dict[str, dict]:
+    """扫描路由树，得到「权限码 -> 接口路径/方法」清单。
+
+    权限码只从 require_permission 打在依赖函数上的标记读取，不做字符串猜测：
+    接口声明要什么权限，清单就登记什么权限，代码是唯一事实来源。
+    """
+    catalog: dict[str, dict] = {}
+
+    def walk(dependant, path: str, method: str) -> None:
+        code = getattr(dependant.call, "permission_code", None)
+        # 同一权限码可能服务多个接口（如 resource:read），只留第一个作为代表
+        if code and code not in catalog:
+            catalog[code] = {
+                "api_path": path,
+                "method": method,
+                "resource": code.split(":")[0],
+            }
+        for sub in dependant.dependencies:
+            walk(sub, path, method)
+
+    for route, prefix in _iter_api_routes(app.routes):
+        methods = sorted(m for m in route.methods if m not in {"HEAD", "OPTIONS"})
+        walk(route.dependant, prefix + route.path, methods[0] if methods else "GET")
+    return catalog
+
+
+def sync_permissions(db: Session, catalog: dict[str, dict]) -> dict:
+    """把代码里的权限点对齐进 t_permission：缺的补建、路径过期的更新、多出的不删。
+
+    只补不删：表里不再被代码引用的码可能是历史授权记录，直接删会让审计断链，
+    交给运营在后台停用更安全，这里只打日志提示。
+    """
+    created = updated = 0
+    for code, meta in catalog.items():
+        row = db.scalar(select(Permission).where(Permission.perm_code == code))
+        if row is None:
+            db.add(
+                Permission(
+                    perm_code=code,
+                    perm_name=code,
+                    resource=meta["resource"],
+                    method=meta["method"],
+                    api_path=meta["api_path"],
+                    status=1,
+                )
+            )
+            created += 1
+            continue
+        if row.deleted or row.status != 1:
+            row.deleted = 0
+            row.status = 1
+            updated += 1
+        # api_path 仅供后台展示，与真实路由不一致时以代码为准
+        if row.api_path != meta["api_path"] or row.method != meta["method"]:
+            row.api_path = meta["api_path"]
+            row.method = meta["method"]
+            updated += 1
+    db.commit()
+
+    unused = sorted(
+        code
+        for code in db.scalars(select(Permission.perm_code).where(Permission.deleted == 0))
+        if code not in catalog
+    )
+    if unused:
+        log.warning("权限码在库中但代码未引用：%s", ", ".join(unused))
+    if created or updated:
+        # 权限定义变了，所有用户的权限快照都要重建；缓存不可用时靠 TTL 兜底，不能让同步失败
+        try:
+            invalidate_all_authz()
+        except Exception as exc:
+            log.warning("权限快照缓存失效失败，将在 TTL 后自然生效：%s", exc)
+    return {"created": created, "updated": updated, "total": len(catalog), "unused": unused}
+
+
+def sync_permission_catalog(app) -> dict:
+    """启动时执行：独立 Session 内同步权限点，失败只告警，不阻断服务启动。"""
+    db = SessionLocal()
+    try:
+        stats = sync_permissions(db, collect_route_permissions(app))
+        log.info(
+            "权限点同步完成：代码 %s 个，新增 %s，更新 %s",
+            stats["total"],
+            stats["created"],
+            stats["updated"],
+        )
+        return stats
+    except Exception as exc:  # 权限表同步失败不应导致服务起不来
+        db.rollback()
+        log.warning("权限点同步失败：%s", exc)
+        return {"created": 0, "updated": 0, "total": 0, "unused": []}
+    finally:
+        db.close()

@@ -7,6 +7,12 @@ services:
   redis:
     ports: !override []
     restart: unless-stopped
+  kafka:
+    # 生产不对外暴露 9092，只在 compose 网络内被后端访问
+    ports: !override []
+    restart: unless-stopped
+  elasticsearch:
+    restart: unless-stopped
   backend:
     ports: !override []
     restart: unless-stopped

@@ -32,8 +32,8 @@ from app.api import (
     dicts,
     exports,
     files,
-    ops,
     oplogs,
+    ops,
     profile,
     public,
     resources,
@@ -41,7 +41,6 @@ from app.api import (
     trips,
     users,
 )
-
 from app.common.auth_middleware import AuthMiddleware
 from app.common.config import settings
 from app.common.db import engine, init_db, pool_status
@@ -49,6 +48,7 @@ from app.common.errors import AppError, app_error_handler, http_error_handler
 from app.common.event_consumer import start_consumer, stop_consumer
 from app.common.idempotency import IdempotencyMiddleware
 from app.common.logging import get_logger, setup_logging
+from app.common.rbac import sync_permission_catalog
 from app.common.redis_client import cache_stats, redis_backend
 from app.common.request_log import RequestLogMiddleware
 from app.common.scheduler import shutdown_scheduler, start_scheduler
@@ -57,7 +57,7 @@ from app.search.service import refresh_search_index_with_retry
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app: FastAPI):
     """启动钩子：日志只配置一次，建表与种子都幂等，可安全重复执行。"""
     # 启动顺序不能乱；建表和 RBAC 种子都幂等，重复启动不会产生脏数据
     setup_logging()
@@ -67,6 +67,8 @@ async def lifespan(_: FastAPI):
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     init_db()
     seed_rbac()  # 只补齐缺失记录，不覆盖线上已调整的权限配置
+    # 代码里的权限点自动对齐进 t_permission，避免新增接口要手工补录权限记录
+    sync_permission_catalog(app)
     start_scheduler()  # 每日标签刷新与过期导出清理；多实例时只在一个实例开启
     search_task = None
     if settings.elasticsearch_url and settings.search_backend != "db":

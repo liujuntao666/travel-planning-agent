@@ -33,8 +33,23 @@ class _TraceIdFormatter(logging.Formatter):
         # 延迟导入避免 request_log 获取 logger 时与日志初始化循环依赖
         from app.common.request_log import get_trace_id
 
-        record.trace_id = get_trace_id() or "-"
+        # 队列模式下 trace_id 已在入队时固定到记录上，这里优先复用；同步模式才现取
+        record.trace_id = getattr(record, "trace_id", None) or get_trace_id() or "-"
         return super().format(record)
+
+
+class _TraceQueueHandler(QueueHandler):
+    """入队时就把 trace_id 写进日志记录。
+
+    QueueListener 在后台线程做格式化，那时已经读不到请求线程的 ContextVar，
+    所以必须趁 handler 还在请求线程里执行时取一次。
+    """
+
+    def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
+        from app.common.request_log import get_trace_id
+
+        record.trace_id = getattr(record, "trace_id", None) or get_trace_id() or "-"
+        return super().prepare(record)
 
 
 def _shutdown_listener() -> None:
@@ -77,7 +92,7 @@ def setup_logging() -> None:
     if getattr(settings, "log_queue_enabled", True):
         # 有界队列：写满说明日志量已超过落盘能力，宁可丢弃也不阻塞业务线程
         log_queue: Queue = Queue(maxsize=int(getattr(settings, "log_queue_size", 10000)))
-        root.addHandler(QueueHandler(log_queue))
+        root.addHandler(_TraceQueueHandler(log_queue))
         _LISTENER = QueueListener(log_queue, *sink_handlers, respect_handler_level=False)
         _LISTENER.start()
         atexit.register(_shutdown_listener)
