@@ -134,10 +134,14 @@ def _build_transport(input_: PlanInput, tools: ToolBundle, city_days: list[str])
             "arr_time": None,
             "duration_min": (chosen or {}).get("duration_min"),
             "price": (chosen or {}).get("price"),
+            # 航班只有估算区间，把上下限带到腿上路，供前端展示「约 X–Y 元/人」
+            "price_min": (chosen or {}).get("price_min"),
+            "price_max": (chosen or {}).get("price_max"),
             "transfer_desc": (chosen or {}).get("transfer_desc"),
             "option_id": (chosen or {}).get("id"),
             "data_source": (chosen or {}).get("data_source"),
-            "degrade_flag": 0,
+            # 航班票价是估算值，选项上的降级标记要带到腿上，前端才会提示「待确认」
+            "degrade_flag": (chosen or {}).get("degrade_flag") or 0,
         }
         if chosen and chosen.get("dep_time"):
             try:
@@ -581,6 +585,8 @@ def build_plan(input_: PlanInput, tools: ToolBundle, style: StyleConfig) -> dict
 
     # 预算在全部日期排完后统一核算：此时交通腿、住宿、门票、餐饮都已落定，避免边排边算的漂移
     budget = _budget(days, legs, input_, budget_level)
+    # 预算硬约束：超支时先砍收费景点、再降住宿档次，尽量把总费用压回预算内
+    budget = _fit_budget(days, legs, hotels, input_, budget_level, budget)
     for leg in legs:
         # _target_day 只用于逐日分拣交通条目，落库前必须清掉，否则会污染交通表字段映射
         leg.pop("_target_day", None)
@@ -653,6 +659,83 @@ def _remark_for(day_index: int, total: int, weather: dict | None, departure_min)
     if day_index == total and departure_min:
         notes.append("预留充足时间前往车站 / 机场")
     return "；".join(notes) or None
+
+
+def _cheapest_hotel(city: str, hotels: list[dict], current_price: float) -> dict | None:
+    """取该城市单价最低且有房量的酒店；不比现价便宜就返回 None，避免无意义的替换。"""
+    options = [h for h in hotels if h.get("city") == city and (h.get("available_rooms") or 0) > 0]
+    options = options or [h for h in hotels if h.get("city") == city]
+    if not options:
+        return None
+    best = min(options, key=lambda h: float(h.get("price_min") or 0))
+    return best if float(best.get("price_min") or 0) < current_price else None
+
+
+def _fit_budget(days: list[dict], legs: list[dict], hotels: list[dict], input_: PlanInput,
+                level: str, budget: dict) -> dict:
+    """把超支方案往预算内压：先砍收费景点，再降住宿档次，交通不动。
+
+    顺序取舍：景点可逆且不影响既定班次，对体验损害最小；住宿降档改变居住品质，
+    因此放到第二轮。最多 8 轮防止极端预算下反复削减；压到底仍超支时如实保留结论，
+    由 fit_hint 说明缺口主要来自交通，而不是假装达标。
+    """
+    limit = budget.get("budget_total")
+    if not limit:
+        return budget
+    people = max(input_.people, 1)
+    rooms = max(1, (people + 1) // 2)
+    fit_notes: list[str] = []
+    for _ in range(8):
+        if budget["total"] <= limit:
+            break
+        priced = [
+            item for day in days for item in day["items"]
+            if item.get("item_type") == "POI" and float(item.get("ticket_price") or 0) > 0
+        ]
+        if priced:
+            item = max(priced, key=lambda i: float(i.get("ticket_price") or 0))
+            saved = float(item.get("ticket_price") or 0) * people
+            item["item_type"] = "FREE"
+            item["ticket_price"] = 0.0
+            item["degrade_flag"] = 1
+            item["note"] = "为控制在预算内改为自由活动，可自行前往"
+            fit_notes.append(f"把「{item.get('ref_name')}」改为自由活动（省约 {saved:.0f} 元）")
+            budget = _budget(days, legs, input_, level)
+            continue
+
+        changed = False
+        for day in days:
+            lodging = day.get("lodging") or {}
+            city = day.get("city")
+            if not city or not lodging.get("hotel_name"):
+                continue
+            cheapest = _cheapest_hotel(city, hotels, float(lodging.get("price_per_night") or 0))
+            if not cheapest:
+                continue
+            price = float(cheapest.get("price_min") or 0)
+            lodging.update({
+                "hotel_id": cheapest.get("id"),
+                "hotel_name": cheapest.get("name"),
+                "room_type": cheapest.get("room_type"),
+                "price_per_night": price,
+                "total_price": round(price * rooms, 2),
+                "score": cheapest.get("score"),
+            })
+            changed = True
+            # 同城多晚通常降到同一家，说明只记一次，避免 front 端看到 4 条重复文案
+            note = f"{city} 住宿降为「{cheapest.get('name')}」（{price:.0f} 元/晚）"
+            if note not in fit_notes:
+                fit_notes.append(note)
+        if not changed:
+            break
+        budget = _budget(days, legs, input_, level)
+
+    if fit_notes:
+        budget["fit_notes"] = fit_notes
+    remaining = round(budget["total"] - limit, 2)
+    if remaining > 0:
+        budget["fit_hint"] = f"已尽力压缩，仍超预算约 {remaining:.0f} 元，缺口主要来自往返交通"
+    return budget
 
 
 def _budget(days: list[dict], legs: list[dict], input_: PlanInput, level: str) -> dict:

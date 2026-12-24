@@ -176,7 +176,7 @@ class Settings(BaseSettings):
     export_cdn_url: str = ""
 
     # 文件上传：分片落盘 + 元数据入库，默认单文件 50MB，分片 2MB
-    # 上传路径可配置；当前 compose 只挂了导出卷，生产应再挂 upload 卷
+    # 上传路径可配置；compose 已挂载 upload-data 卷，容器重建不丢已上传文件
     upload_dir: Path = BASE_DIR / "var" / "uploads"
     upload_max_bytes: int = 50 * 1024 * 1024
     upload_default_chunk_size: int = 2 * 1024 * 1024

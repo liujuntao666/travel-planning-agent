@@ -671,9 +671,21 @@ async function runTripAction(action: () => Promise<Trip>, successMessage?: strin
   }
 }
 
-function updateItem(itemId: number, payload: { start_time: string; end_time: string }) {
+function updateItem(
+  itemId: number,
+  payload: { start_time: string; end_time: string; note?: string },
+) {
   if (!trip.value) return
   void runTripAction(() => api.updateItem(trip.value!.id, itemId, payload), '时段已更新')
+}
+
+// 换酒店：由 DayCard 选出候选酒店后回调，服务层会按新酒店价重算当晚住宿成本
+function replaceLodging(lodgingId: number, hotelId: number) {
+  if (!trip.value) return
+  void runTripAction(
+    () => api.replaceHotel(trip.value!.id, lodgingId, hotelId),
+    '住宿已替换',
+  )
 }
 
 function deleteItem(itemId: number) {
@@ -1086,6 +1098,7 @@ onMounted(async () => {
             @update-item="updateItem"
             @delete-item="deleteItem"
             @move-item="moveItem"
+            @replace-lodging="replaceLodging"
             @share="shareTrip"
             @add-item="addItem"
           />

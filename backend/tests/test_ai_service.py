@@ -106,15 +106,20 @@ def test_apply_llm_adjustment_clamps_days_and_ignores_invalid_fields():
             "style_code": "UNKNOWN",
             "transport_mode": "火箭",
             "budget_total": 100,
+            "people": 99,
+            "origin": "上海",
         },
         changes,
     )
     assert applied
     assert input_.day_count == settings.max_day_count
-    # 目的地不能被删空，未知风格/交通方式与预算字段一律忽略
+    # 目的地不能被删空，未知风格/交通方式一律忽略
     assert input_.dest_cities == ["大理", "丽江"]
     assert input_.style_code == "COMMON"
-    assert input_.budget_total is None
+    # 预算与人数已开放调整，人数按上限夹取；出发地仍不在白名单
+    assert input_.budget_total == 100
+    assert input_.people == settings.max_people
+    assert input_.origin == "杭州"
 
 
 def test_analyse_adjustment_returns_none_when_disabled(monkeypatch):

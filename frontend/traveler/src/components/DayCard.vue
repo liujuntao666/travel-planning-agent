@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import type { TripDay, TripItem } from '../api/types'
+import { api } from '../api/client'
+import type { HotelItem, TripDay, TripItem } from '../api/types'
 import {
   durationLabel,
   itemTypeLabel,
@@ -16,25 +17,34 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'update-item', itemId: number, payload: { start_time: string; end_time: string }): void
+  (e: 'update-item', itemId: number, payload: { start_time: string; end_time: string; note?: string }): void
   (e: 'delete-item', itemId: number): void
   (e: 'move-item', itemId: number, direction: 'up' | 'down'): void
   (e: 'add-item', payload: { day_index: number; ref_name: string; start_time: string; end_time: string }): void
+  (e: 'replace-lodging', lodgingId: number, hotelId: number): void
 }>()
 
 const editingId = ref<number | null>(null)
 const editStart = ref('')
 const editEnd = ref('')
+const editNote = ref('')
 const adding = ref(false)
 const newName = ref('')
 const newStart = ref('15:00')
 const newEnd = ref('16:30')
+// 换酒店：点开时按当天城市拉候选，避免一次性加载全部酒店
+const pickingHotel = ref(false)
+const hotelOptions = ref<HotelItem[]>([])
+const pickedHotelId = ref<number | null>(null)
+const loadingHotels = ref(false)
 
 function beginEdit(item: TripItem) {
   if (!item.id) return
   editingId.value = item.id
   editStart.value = timeText(item.start_time)
   editEnd.value = timeText(item.end_time)
+  // 备注随编辑框预填，保存时原样回传，避免空值把已有备注清掉
+  editNote.value = item.note || ''
 }
 
 function cancelEdit() {
@@ -43,8 +53,33 @@ function cancelEdit() {
 
 function saveEdit(item: TripItem) {
   if (!item.id) return
-  emit('update-item', item.id, { start_time: editStart.value, end_time: editEnd.value })
+  emit('update-item', item.id, {
+    start_time: editStart.value,
+    end_time: editEnd.value,
+    note: editNote.value.trim(),
+  })
   editingId.value = null
+}
+
+async function openHotelPicker() {
+  if (!props.day.lodging?.id) return
+  pickingHotel.value = true
+  if (hotelOptions.value.length) return
+  loadingHotels.value = true
+  try {
+    const page = await api.browseHotels({ city: props.day.city || undefined, pageSize: 20 })
+    hotelOptions.value = page.items
+  } finally {
+    loadingHotels.value = false
+  }
+}
+
+function confirmHotel() {
+  const hotelId = pickedHotelId.value
+  const lodgingId = props.day.lodging?.id
+  if (!hotelId || !lodgingId) return
+  emit('replace-lodging', lodgingId, hotelId)
+  pickingHotel.value = false
 }
 
 function submitAdd() {
@@ -120,6 +155,10 @@ const poiCount = () => props.day.items.filter((i) => i.item_type === 'POI').leng
               结束
               <input v-model="editEnd" type="time" />
             </label>
+            <label>
+              备注
+              <input v-model="editNote" type="text" maxlength="60" placeholder="如：门口集合" />
+            </label>
             <button type="button" class="mini primary" :disabled="busy" @click="saveEdit(item)">保存</button>
             <button type="button" class="mini" @click="cancelEdit">取消</button>
           </div>
@@ -141,6 +180,27 @@ const poiCount = () => props.day.items.filter((i) => i.item_type === 'POI').leng
         · 距景区 {{ day.lodging.distance_to_scenic }} km
       </span>
       <span v-if="day.lodging.degrade_flag" class="badge warn">待确认</span>
+      <button
+        v-if="day.lodging.id"
+        type="button"
+        class="mini"
+        :disabled="busy"
+        @click="openHotelPicker"
+      >
+        换一家
+      </button>
+      <div v-if="pickingHotel" class="hotel-picker">
+        <select v-model.number="pickedHotelId" :disabled="loadingHotels">
+          <option :value="null" disabled>{{ loadingHotels ? '加载中…' : '选择酒店' }}</option>
+          <option v-for="hotel in hotelOptions" :key="hotel.id" :value="hotel.id">
+            {{ hotel.name }}（{{ money(hotel.price_min) }} 起）
+          </option>
+        </select>
+        <button type="button" class="mini primary" :disabled="busy || !pickedHotelId" @click="confirmHotel">
+          确认
+        </button>
+        <button type="button" class="mini" @click="pickingHotel = false">取消</button>
+      </div>
     </div>
 
     <div class="add-area">
@@ -427,6 +487,24 @@ const poiCount = () => props.day.items.filter((i) => i.item_type === 'POI').leng
 
 .lodging strong {
   color: var(--ink);
+}
+
+/* 换酒店：候选与按钮同一行，展开时不挤压上面的住宿信息 */
+.hotel-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.hotel-picker select {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
 }
 
 .add-area {

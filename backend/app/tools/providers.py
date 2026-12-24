@@ -132,6 +132,21 @@ def query_transport(db: Session, req: ToolRequest) -> dict:
             aviationstack_api.fill_flights(db, dep, arr, dep_date, req.people)
             rows = db.scalars(stmt).all()
         options = [row_dict(r, OPTION_FIELDS) for r in rows]
+        # 航班票价一律按航程估区间：历史记录 price 为空时补中值，避免交通成本被算成 0
+        for option in options:
+            if option.get("transport_type") != "FLIGHT":
+                continue
+            low, high = aviationstack_api.price_range(option.get("duration_min"))
+            option["price_min"], option["price_max"] = low, high
+            if not option.get("price"):
+                option["price"] = round((low + high) / 2, 2)
+            # 早期缓存没有区间说明（票价留空时期写入），读取时补齐，老数据也能显示范围
+            desc = option.get("transfer_desc") or ""
+            if "估算" not in desc:
+                option["transfer_desc"] = f"{desc} · 票价约 {low:.0f}–{high:.0f} 元/人（估算）" if desc else (
+                    f"票价约 {low:.0f}–{high:.0f} 元/人（估算）"
+                )
+            option["degrade_flag"] = 1
         options.sort(key=lambda o: (o["transport_type"] != preferred if preferred else False,
                                     o["price"] or 0))
         legs.append({"leg_index": i + 1, "from": dep, "to": arr, "options": options[:4]})

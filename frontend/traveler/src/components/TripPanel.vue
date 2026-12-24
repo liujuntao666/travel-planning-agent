@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { ExportRecord, Trip, VersionCompare, VersionInfo } from '../api/types'
+import type { ExportRecord, TransportLeg, Trip, VersionCompare, VersionInfo } from '../api/types'
 import DayCard from './DayCard.vue'
 import { formatDateTime, money, transportLabel } from '../utils/format'
 
@@ -18,17 +18,26 @@ const emit = defineEmits<{
   (e: 'export', format: 'PDF' | 'LONG_IMAGE' | 'WECHAT_ARTICLE'): void
   (e: 'activate', versionId: number): void
   (e: 'compare', base: number, target: number): void
-  (e: 'update-item', itemId: number, payload: { start_time: string; end_time: string }): void
+  (e: 'update-item', itemId: number, payload: { start_time: string; end_time: string; note?: string }): void
   (e: 'delete-item', itemId: number): void
   (e: 'move-item', itemId: number, direction: 'up' | 'down'): void
   (
     e: 'add-item',
     payload: { day_index: number; ref_name: string; start_time: string; end_time: string },
   ): void
+  (e: 'replace-lodging', lodgingId: number, hotelId: number): void
 }>()
 
 const baseId = ref<number | null>(null)
 const targetId = ref<number | null>(null)
+
+// 航班票价是按航程估算的区间，展示成「约 ¥700–¥1150/人（估算）」，其余交通照旧显示单价
+function formatLegPrice(leg: TransportLeg): string {
+  if (leg.price_min && leg.price_max) {
+    return `约 ${money(leg.price_min)}–${money(leg.price_max)}/人（估算）`
+  }
+  return money(leg.price)
+}
 
 const budgetRows = computed(() => {
   const budget = props.trip?.budget
@@ -139,6 +148,10 @@ function exportStatus(record: ExportRecord): string {
               <strong>{{ money(row.value) }}</strong>
             </div>
           </div>
+          <p v-if="trip.budget.fit_notes && trip.budget.fit_notes.length" class="budget-fit">
+            已按预算压缩：{{ trip.budget.fit_notes.join('；') }}
+          </p>
+          <p v-if="trip.budget.fit_hint" class="budget-fit warn">{{ trip.budget.fit_hint }}</p>
         </section>
 
         <section v-if="warnIssues.length" class="issue-list">
@@ -164,7 +177,7 @@ function exportStatus(record: ExportRecord): string {
               <span v-if="leg.dep_time" class="muted">
                 {{ formatDateTime(leg.dep_time) }}
               </span>
-              <span class="muted">{{ money(leg.price) }}</span>
+              <span class="muted">{{ formatLegPrice(leg) }}</span>
             </div>
           </div>
         </section>
@@ -179,6 +192,7 @@ function exportStatus(record: ExportRecord): string {
             @delete-item="(itemId) => emit('delete-item', itemId)"
             @move-item="(itemId, direction) => emit('move-item', itemId, direction)"
             @add-item="(payload) => emit('add-item', payload)"
+            @replace-lodging="(lodgingId, hotelId) => emit('replace-lodging', lodgingId, hotelId)"
           />
         </section>
 
@@ -473,6 +487,18 @@ function exportStatus(record: ExportRecord): string {
   grid-template-columns: repeat(4, minmax(64px, 1fr));
   gap: 12px;
   flex: 1;
+}
+
+/* 预算压缩说明：与四类花费分行展示，避免把建议挤进金额格里 */
+.budget-fit {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.budget-fit.warn {
+  color: #b45309;
 }
 
 .budget-item {

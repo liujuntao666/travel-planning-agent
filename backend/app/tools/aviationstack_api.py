@@ -1,8 +1,10 @@
 """Aviationstack 航班数据源：交通段库中零结果时回源，落库为交通选项。
 
 免费版只提供「当前实时航班」快照，不提供未来日期排班与票价：
-因此把实时时刻映射到行程日期上，并在备注里明确「快照 + 出行日以航司为准」，
-价格留空由引擎按 0 处理，不编造票价；未配置 key 或调用失败时维持原有降级。
+因此把实时时刻映射到行程日期上，并在备注里明确「快照 + 出行日以航司为准」；
+票价按航程给出估算区间，price 字段存区间中值供预算汇总，区间写进备注供前端展示，
+并置 degrade_flag 提示待确认，避免往返机票被当成 0 元把总预算算虚；
+未配置 key 或调用失败时维持原有降级。
 """
 from datetime import date, datetime, timedelta
 
@@ -29,7 +31,22 @@ AIRPORT_IATA = {
 }
 
 # 航班时刻为机场当地时间，无需再做时区换算
-_SNAPSHOT_NOTE = "直达 · 时刻为实时查询快照，票价与出行日以航司为准"
+_SNAPSHOT_NOTE = "直达 · 时刻为实时查询快照，出行日以航司为准"
+
+# 国内经济舱单价经验区间（元/小时），短途设起步价、超长航线设上限，避免按航程线性放大失真
+_FLIGHT_PRICE_PER_HOUR = (420, 720)
+_FLIGHT_PRICE_FLOOR = 320
+_FLIGHT_PRICE_CEILING = 2600
+
+
+def price_range(duration_min: int | None) -> tuple[float, float]:
+    """按航程估算单人票价区间；不足 1 小时按 1 小时算，避免短途算出离谱低价。"""
+    hours = max(int(duration_min or 0), 60) / 60
+    low = min(max(int(hours * _FLIGHT_PRICE_PER_HOUR[0] / 10) * 10, _FLIGHT_PRICE_FLOOR),
+              _FLIGHT_PRICE_CEILING)
+    high = min(max(int(hours * _FLIGHT_PRICE_PER_HOUR[1] / 10) * 10, low + 160),
+               _FLIGHT_PRICE_CEILING + 600)
+    return float(low), float(high)
 
 
 def _enabled() -> bool:
@@ -118,6 +135,8 @@ def fill_flights(
         code = f"AVSTACK-{flight_no}-{dep_time:%Y%m%d%H%M}"
         if db.scalar(select(TransportOption.id).where(TransportOption.option_code == code)):
             continue
+        duration = max(int((arr_time - dep_time).total_seconds() // 60), 0)
+        low, high = price_range(duration)
         db.add(TransportOption(
             option_code=code,
             transport_type="FLIGHT",
@@ -129,15 +148,15 @@ def fill_flights(
             arr_station=arrival.get("iata") or arr_iata,
             dep_time=dep_time,
             arr_time=arr_time,
-            duration_min=max(int((arr_time - dep_time).total_seconds() // 60), 0),
-            # 免费版不返回票价，留空由引擎按 0 处理，不用估算值填充
-            price=None,
+            duration_min=duration,
+            # 免费版不返回票价：按航程估算区间，price 存中值供预算汇总，区间写进备注
+            price=round((low + high) / 2, 2),
             seat_left=None,
-            transfer_desc=_SNAPSHOT_NOTE,
+            transfer_desc=f"{_SNAPSHOT_NOTE} · 票价约 {low:.0f}–{high:.0f} 元/人（估算）",
             query_date=dep_date,
             data_source="AVIATIONSTACK",
             query_time=now,
-            degrade_flag=0,
+            degrade_flag=1,
         ))
         created += 1
     if created:

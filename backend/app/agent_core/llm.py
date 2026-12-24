@@ -43,8 +43,10 @@ near_scenic：布尔，住宿是否要靠近景区；
 local_food：布尔，餐饮是否要本地特色；
 add_taboos：字符串数组，新增禁忌（如 不吃辣、清真、素食、恐高、不购物）；
 style_code：RELAX/COUPLE/FAMILY/KIDS/HIKE/PHOTO/FOOD/COMMON；
-transport_mode：飞机优先/高铁优先/火车优先/自驾/公交优先。
-只解析用户明确表达的调整，不要推测，不要改写出发地与人数。"""
+transport_mode：飞机优先/高铁优先/火车优先/自驾/公交优先；
+budget_total：数字，用户明确给出的总预算（元）；
+people：整数，出行人数。
+只解析用户明确表达的调整，不要推测，不要改写出发地。"""
 
 
 class LLMClient:

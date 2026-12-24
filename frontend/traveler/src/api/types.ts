@@ -132,6 +132,9 @@ export interface TransportLeg {
   arr_time?: string | null
   duration_min?: number | null
   price?: number | null
+  // 航班票价是按航程估算的区间，price 为区间中值，前端优先展示区间
+  price_min?: number | null
+  price_max?: number | null
   transfer_desc?: string | null
   degrade_flag?: number | null
 }
@@ -148,6 +151,9 @@ export interface Budget {
   over_amount?: number
   status?: string
   suggestions?: string[]
+  // 为把总费用压回预算所做的调整；fit_hint 表示压到底仍超支时的缺口说明
+  fit_notes?: string[]
+  fit_hint?: string
 }
 
 export interface Issue {

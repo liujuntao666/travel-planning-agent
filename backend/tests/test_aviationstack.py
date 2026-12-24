@@ -42,7 +42,11 @@ def test_fill_flights_maps_snapshot_to_trip_date(client, monkeypatch):
         # 接口返回的是机场当地时间，按字面时分平移到出行日
         assert row.dep_time.hour == 8 and row.arr_time.hour == 10
         assert row.duration_min == 155
-        assert row.price is None
+        # 免费版不返票价，改为按航程估算区间：价格字段存中值，备注里带区间
+        low, high = aviationstack_api.price_range(155)
+        assert float(row.price) == round((low + high) / 2, 2)
+        assert row.degrade_flag == 1
+        assert "估算" in row.transfer_desc
         assert row.data_source == "AVIATIONSTACK"
         assert "快照" in row.transfer_desc
         # 同一航班重复回源不重复入库

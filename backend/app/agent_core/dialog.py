@@ -30,11 +30,22 @@ from app.itinerary.engine import MODE_TYPE, PlanInput, build_plan
 from app.itinerary.service import (
     create_plan,
     current_version,
+    replace_item,
     save_version,
     serialize_trip,
 )
 from app.itinerary.styles import DEFAULT_STYLES, get_style
-from app.models import Conversation, Message, RequirementSlot, TravelTips, Trip, User
+from app.models import (
+    Conversation,
+    Message,
+    RequirementSlot,
+    TravelTips,
+    Trip,
+    TripDay,
+    TripItem,
+    TripVersion,
+    User,
+)
 from app.tools.base import ToolRequest
 from app.tools.gateway import collect
 
@@ -479,6 +490,133 @@ def _apply_llm_adjustment(input_: PlanInput, data: dict, changes: list[str]) -> 
         changes.append(f"出行方式改为{mode}")
         applied = True
 
+    # 预算默认值用 0 兜底：旧行程没设过预算时不能拿 None 参与比较
+    budget = _as_int(data.get("budget_total"))
+    if budget > 0 and budget != (input_.budget_total or 0):
+        input_.budget_total = float(budget)
+        changes.append(f"总预算改为 {budget} 元")
+        applied = True
+
+    people = _as_int(data.get("people"))
+    if people > 0:
+        people = max(1, min(people, settings.max_people))
+        if people != input_.people:
+            input_.people = people
+            changes.append(f"出行人数改为 {people} 人")
+            applied = True
+
+    return applied
+
+
+# 条目级替换：命中「把第 2 天的天涯海角换成南山寺」这类指令，直接改条目而不整体重排
+_ITEM_REPLACE_RE = re.compile(
+    r"(?:帮我|请|麻烦)?\s*(?:把|将)?\s*"
+    r"(?:第\s*([一二三四五六七八九十两\d]+)\s*天\s*(?:的|中)?\s*)?"
+    r"([\u4e00-\u9fa5A-Za-z0-9]{2,20})\s*"
+    r"(?:换成|替换成|替换为|改为|改成)\s*"
+    r"([\u4e00-\u9fa5A-Za-z0-9]{2,20})"
+)
+# 这些词后面接「改成 X」属于粗粒度字段，不能被当成条目名称
+_GRANULAR_WORDS = ("预算", "总预算", "人数", "价格", "总价", "风格", "交通", "天数", "出发地")
+_DAY_CN = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _day_index_of(raw: str | None) -> int | None:
+    """把「二」「3」「十二」这类天序号转成整数，认不出就返回 None 表示不限定。"""
+    if not raw:
+        return None
+    if raw.isdigit():
+        return int(raw)
+    if raw == "十":
+        return 10
+    if len(raw) == 2 and raw[0] == "十":
+        return 10 + _DAY_CN.get(raw[1], 0)
+    if len(raw) == 2 and raw[1] == "十":
+        return _DAY_CN.get(raw[0], 0) * 10
+    return _DAY_CN.get(raw)
+
+
+def _current_items(db: Session, trip: Trip) -> list[tuple[int, int, str]]:
+    """取当前生效版本的全部条目，返回 (item_id, day_index, ref_name) 供按名称定位。"""
+    rows = db.execute(
+        select(TripItem.id, TripDay.day_index, TripItem.ref_name)
+        .join(TripDay, TripDay.id == TripItem.trip_day_id)
+        .join(TripVersion, TripVersion.id == TripDay.trip_version_id)
+        .where(
+            TripVersion.trip_id == trip.id,
+            TripVersion.current_flag == 1,
+            TripDay.deleted == 0,
+            TripItem.deleted == 0,
+        )
+    ).all()
+    return [(row[0], row[1], row[2] or "") for row in rows]
+
+
+def _apply_item_replacement(db: Session, trip: Trip, text: str) -> tuple[dict, str] | None:
+    """识别条目级替换并直接落新版本；命中返回 (行程快照, 变更说明)。
+
+    未命中返回 None，由调用方回落到「天数/预算/人数」那套粗粒度重排。
+    只处理景点类条目：酒店替换有独立接口，预算人数由 _apply_rule_budget_people 负责。
+    """
+    m = _ITEM_REPLACE_RE.search(text)
+    if not m:
+        return None
+    raw_day, from_name, to_name = m.group(1), m.group(2).strip(), m.group(3).strip()
+    # 「预算改成 12000」也符合 A 改成 B 的形状，必须先排除粗粒度字段与纯数字目标
+    if from_name in _GRANULAR_WORDS or to_name.isdigit():
+        return None
+    if any(k in from_name for k in ("酒店", "住宿", "房间")):
+        return None
+    candidates = [
+        (item_id, day_index, name)
+        for item_id, day_index, name in _current_items(db, trip)
+        if from_name in name or name in from_name
+    ]
+    if not candidates:
+        return None
+    day_index = _day_index_of(raw_day)
+    if day_index:
+        # 指定了天就优先当天，当天找不到再退回全局第一个匹配，避免误伤同名的其他天
+        candidates = [c for c in candidates if c[1] == day_index] or candidates
+    item_id, _, matched_name = candidates[0]
+    trip_dict = replace_item(db, trip, item_id, to_name)
+    return trip_dict, f"已把「{matched_name}」换成「{to_name}」"
+
+
+def _apply_rule_budget_people(input_: PlanInput, text: str, changes: list[str]) -> bool:
+    """关键词兜底：识别「预算改成 1 万」「3 个人」这类预算与人数调整。
+
+    模型路径与规则路径都会调用；只在新值与当前值不同时才写回并记变更，
+    因此模型已解析出的字段不会被重复记录，模型只认出部分字段时也不会漏项。
+    """
+    applied = False
+    # 单位可选：万/w 记 1 万，千/k 记 1 千；未写单位按元处理
+    m = re.search(
+        r"预算\s*(?:总(?:额|共)?\s*)?(?:改|调|变|设|增加|提高|上调|降|减|降低|下调)?\s*"
+        r"(?:成|为|到|至)?\s*([0-9]+(?:\.[0-9]+)?)\s*(万|千|[wWkK])?",
+        text,
+    )
+    if m:
+        unit = (m.group(2) or "").lower()
+        value = float(m.group(1)) * {"万": 10000, "w": 10000, "千": 1000, "k": 1000}.get(unit, 1)
+        if value > 0 and value != (input_.budget_total or 0):
+            input_.budget_total = value
+            changes.append(f"总预算改为 {value:.0f} 元")
+            applied = True
+
+    # 人数要求带「改/调/一共」等前置词，避免把「住 2 人间」误判成人数调整
+    m = re.search(
+        r"(?:人数|一共|总共|我们|出行)\s*(?:改|调|变|设|增加|加到|减到)?\s*(?:成|为|到|至)?\s*"
+        r"([0-9]+)\s*(?:个)?人",
+        text,
+    ) or re.search(r"(?:改|调|变|设)(?:成|为|到|至)\s*([0-9]+)\s*(?:个)?人", text)
+    if m:
+        people = max(1, min(_as_int(m.group(1)), settings.max_people))
+        if people != input_.people:
+            input_.people = people
+            changes.append(f"出行人数改为 {people} 人")
+            applied = True
     return applied
 
 
@@ -487,12 +625,15 @@ def _apply_adjustment(db: Session, trip: Trip, text: str) -> tuple[PlanInput, li
 
     优先让模型解析自然语言，失败或没有识别出有效字段时回退关键词规则；
     两条路径互斥执行，避免同一句「加一天」被模型与规则各加一次。
-    只改允许的字段（天数、目的地、住宿偏好、禁忌、风格、交通），预算与人数不在此开放。
+    可调整字段：天数、目的地、住宿偏好、禁忌、风格、交通、总预算、人数；
+    预算与人数在两条路径上都会再兜底一次，同值不重复记变更。
     """
     input_ = _trip_plan_input(db, trip)
     changes: list[str] = []
     data = llm_client.analyse_adjustment(text, _plan_brief(input_))
     if data and _apply_llm_adjustment(input_, data, changes):
+        # 模型可能只认出天数这类字段，预算与人数用规则补一遍避免漏项
+        _apply_rule_budget_people(input_, text, changes)
         return input_, changes
 
     m = re.search(r"(?:加|多|增加)\s*([一二三四五六七八九十两\d]+)?\s*天\s*([\u4e00-\u9fa5]{2,8})?", text)
@@ -528,6 +669,7 @@ def _apply_adjustment(db: Session, trip: Trip, text: str) -> tuple[PlanInput, li
         if "不吃辣" not in input_.taboos:
             input_.taboos.append("不吃辣")
         changes.append("餐饮标注不吃辣")
+    _apply_rule_budget_people(input_, text, changes)
     return input_, changes
 
 
@@ -606,17 +748,49 @@ def handle_message(db: Session, conversation: Conversation, user: User, text: st
             conversation.current_trip_id = None
             has_trip = False
         else:
+            # 先试条目级替换（换景点），命中就直接改条目，不再整体重排
+            replaced = _apply_item_replacement(db, trip, text)
+            if replaced:
+                trip_dict, summary = replaced
+                conversation.last_intent = INTENT_ADJUST
+                total = float((trip_dict.get("budget") or {}).get("total") or 0)
+                reply = (
+                    f"{summary}。\n\n当前版本 v{trip.current_version_no}，"
+                    f"费用约 **{total:.0f} 元**。"
+                )
+                msg = _message(db, conversation, "ASSISTANT", reply, intent=INTENT_ADJUST)
+                db.commit()
+                return ChatResult(
+                    conversation_id=conversation.id,
+                    intent=INTENT_ADJUST,
+                    reply=reply,
+                    slots=_slot_values(db, conversation),
+                    trip=trip_dict,
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    user_message_id=user_msg.id,
+                    assistant_message_id=msg.id,
+                )
             input_, changes = _apply_adjustment(db, trip, text)
+            # 槽位与实际入参保持一致：用户改过哪项就回写哪项，避免会话摘要还显示旧预算
+            slot_updates: dict[str, ExtractedSlot] = {}
             if input_.day_count != trip.day_count:
-                _upsert_slots(db, conversation, {
-                    "NIGHTS": ExtractedSlot(
-                        "NIGHTS", f"{input_.day_count}天{input_.day_count - 1}晚", "TEXT", 0.9, "USER_INPUT"
-                    )
-                }, trip_id=trip.id)
+                slot_updates["NIGHTS"] = ExtractedSlot(
+                    "NIGHTS", f"{input_.day_count}天{input_.day_count - 1}晚", "TEXT", 0.9, "USER_INPUT"
+                )
             if input_.taboos:
-                _upsert_slots(db, conversation, {
-                    "TABOO": ExtractedSlot("TABOO", ",".join(input_.taboos), "LIST", 0.9, "USER_INPUT")
-                }, trip_id=trip.id)
+                slot_updates["TABOO"] = ExtractedSlot(
+                    "TABOO", ",".join(input_.taboos), "LIST", 0.9, "USER_INPUT"
+                )
+            if input_.budget_total and float(input_.budget_total) != float(trip.budget_total or 0):
+                slot_updates["BUDGET"] = ExtractedSlot(
+                    "BUDGET", f"{input_.budget_total:.0f}", "NUMBER", 0.9, "USER_INPUT"
+                )
+            if input_.people != trip.people_count:
+                slot_updates["PEOPLE"] = ExtractedSlot(
+                    "PEOPLE", str(input_.people), "NUMBER", 0.9, "USER_INPUT"
+                )
+            if slot_updates:
+                _upsert_slots(db, conversation, slot_updates, trip_id=trip.id)
             slots = _slot_values(db, conversation)
             # 先持久化本轮消息与槽位，避免工具日志写入与主事务争抢写锁
             db.commit()

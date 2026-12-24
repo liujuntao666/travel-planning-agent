@@ -113,6 +113,8 @@ services:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
       - export-data:/app/var/exports
+      # 上传文件持久化，避免容器重建后已上传文件变成死链
+      - upload-data:/app/var/uploads
     depends_on:
       mysql:
         condition: service_healthy
@@ -156,6 +158,7 @@ services:
 volumes:
   mysql-data:
   export-data:
+  upload-data:
   redis-data:
   kafka-data:
   traveler-tls:

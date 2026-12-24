@@ -488,6 +488,41 @@ def update_item(db: Session, trip: Trip, item_id: int, payload: dict) -> dict:
     return _save_edit(db, trip, plan, "MANUAL_EDIT", f"手动修改「{target.get('ref_name')}」时段")
 
 
+def replace_item(db: Session, trip: Trip, item_id: int, to_name: str) -> dict:
+    """把某个条目换成另一个景点：同城优先匹配景点库，命中则同步 ref_id 与门票价。
+
+    库里找不到时只改显示名称并保留原票价——用户可能只是想换成「自由活动」这类
+    非景点条目，直接拒绝会让这种最常见的诉求无法落地。
+    """
+    item, day_row = _resolve_item_row(db, trip, item_id)
+    name = (to_name or "").strip()
+    if not name:
+        raise ValidationError("请提供要替换成的景点名称")
+    plan = copy.deepcopy(current_version(db, trip).content_json)
+    target = _locate_item(plan, day_row.day_index, item.seq)
+    day_plan = next(d for d in plan["days"] if d["day_index"] == day_row.day_index)
+    old_name = target.get("ref_name")
+    # 逻辑外键校验：先按条目所在城市匹配，避免同名景点串到别的城市
+    stmt = select(Poi).where(Poi.deleted == 0, Poi.name.contains(name))
+    poi = db.scalar(stmt.where(Poi.city == day_plan.get("city"))) if day_plan.get("city") else None
+    poi = poi or db.scalar(stmt)
+    if poi:
+        target.update({
+            "ref_id": poi.id,
+            "ref_name": poi.name,
+            "ticket_price": float(poi.ticket_price or 0),
+            "booking_required": poi.booking_required or 0,
+            "booking_advance_days": poi.booking_advance_days,
+            "degrade_flag": 0,
+            "note": None,
+        })
+        summary = f"把「{old_name}」换成「{poi.name}」（门票 {float(poi.ticket_price or 0):.0f} 元）"
+    else:
+        target["ref_name"] = name
+        summary = f"把「{old_name}」换成「{name}」（景点库未匹配，票价与时长沿用原值）"
+    return _save_edit(db, trip, plan, "MANUAL_EDIT", summary)
+
+
 def delete_item(db: Session, trip: Trip, item_id: int) -> dict:
     """删除当前版本的一个条目并重排序号；不校验删除后当天是否还有内容。"""
     item, day_row = _resolve_item_row(db, trip, item_id)
